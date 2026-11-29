@@ -1493,9 +1493,9 @@ fn no_cursor_query_is_ever_sent() {
 }
 
 /// The mouse end to end through the real loop: a drag over the conversation copies its text to
-/// the clipboard, the status row says so with the native-selection key, and the wheel scrolls.
+/// the clipboard, the notice row says so with the native-selection key, and the wheel scrolls.
 #[test]
-fn a_drag_through_the_loop_copies_and_the_status_row_says_so() {
+fn a_drag_through_the_loop_copies_and_the_notice_row_says_so() {
     use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     let h = start_loop_mouse(true);
     let rows: Vec<String> = (0..40).map(|i| format!("row-{i:02}")).collect();
@@ -1555,7 +1555,7 @@ fn a_drag_through_the_loop_copies_and_the_status_row_says_so() {
     assert!(
         h.contents()
             .contains("(recorded) · Shift+drag selects in the terminal"),
-        "the status row names the way: {}",
+        "the notice row names the way: {}",
         h.contents()
     );
     h.etx.send(at(MouseEventKind::ScrollUp, 2)).unwrap();
@@ -1566,6 +1566,98 @@ fn a_drag_through_the_loop_copies_and_the_status_row_says_so() {
         "the wheel left the tail: {}",
         h.contents()
     );
+    h.quit_and_join(Duration::from_secs(5));
+}
+
+/// A copy's notice is on the spacer row — the row over the upper separator — centered, and the
+/// status row is what it was; a surface taking the bottom zone leaves it up; after its 4 s the row
+/// is blank again, the surface still open.
+#[test]
+fn a_copy_notice_sits_centered_on_the_spacer_row() {
+    use crate::text::width::str_width;
+    use crate::ui::facade::{Panel, TabbedSpec};
+    use crate::ui::render::frame::SEPARATOR_GLYPH;
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    let h = start_loop_mouse(true);
+    let rows: Vec<String> = (0..5).map(|i| format!("row-{i:02}")).collect();
+    h.tx.send(UiMsg::Scrollback(Block::rows(rows))).unwrap();
+    assert!(h.wait_until(Duration::from_secs(2), |h| h.contents().contains("row-04")));
+    let grid = |h: &LoopHarness| -> Vec<String> { parse(&h.buf).screen().rows(0, 80).collect() };
+    // The notice's row, if one shows: the row holding it, and the row under it.
+    let notice = |g: &[String]| {
+        g.iter()
+            .position(|r| r.contains("copied"))
+            .map(|i| (g[i].clone(), g[i + 1].clone()))
+    };
+    let status = grid(&h)[23].clone();
+    assert!(!status.trim().is_empty(), "a status row: {status:?}");
+    let at = |kind, row| {
+        Event::Mouse(MouseEvent {
+            kind,
+            column: 0,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    let top = u16::try_from(grid(&h).iter().position(|l| l.starts_with("row-")).unwrap()).unwrap();
+    h.etx
+        .send(at(MouseEventKind::Down(MouseButton::Left), top))
+        .unwrap();
+    h.etx
+        .send(at(MouseEventKind::Drag(MouseButton::Left), top + 2))
+        .unwrap();
+    h.etx
+        .send(at(MouseEventKind::Up(MouseButton::Left), top + 2))
+        .unwrap();
+    assert!(
+        h.wait_until(Duration::from_secs(2), |h| notice(&grid(h)).is_some()),
+        "{}",
+        h.contents()
+    );
+    let g = grid(&h);
+    let (row, under) = notice(&g).unwrap();
+    assert!(
+        under.starts_with(SEPARATOR_GLYPH),
+        "the spacer row, over the separator: {g:#?}"
+    );
+    let text = row.trim();
+    assert!(
+        text.starts_with("copied ") && text.ends_with("selects in the terminal"),
+        "{row:?}"
+    );
+    let pad = row.len() - row.trim_start().len();
+    assert_eq!(pad, (80 - str_width(text)) / 2, "centered: {row:?}");
+    assert_eq!(g[23], status, "the status row unchanged");
+
+    let (reply, _rx) = tokio::sync::oneshot::channel();
+    h.tx.send(UiMsg::TabbedOpen {
+        spec: TabbedSpec {
+            panels: vec![Panel::view("Long", vec!["view-000".to_owned()])],
+            ..TabbedSpec::default()
+        },
+        reply,
+    })
+    .unwrap();
+    assert!(h.wait_until(Duration::from_secs(2), |h| {
+        h.contents().contains("view-000")
+    }));
+    let g = grid(&h);
+    let (_, under) = notice(&g).expect("a surface leaves the notice up");
+    assert!(under.starts_with(SEPARATOR_GLYPH), "{g:#?}");
+
+    assert!(
+        h.wait_until(Duration::from_secs(6), |h| notice(&grid(h)).is_none()),
+        "the notice never went: {}",
+        h.contents()
+    );
+    let g = grid(&h);
+    let sep = g
+        .iter()
+        .position(|r| r.starts_with(SEPARATOR_GLYPH))
+        .unwrap();
+    assert_eq!(g[sep - 1].trim(), "", "the spacer is blank again: {g:#?}");
+    assert!(h.contents().contains("view-000"), "the surface still open");
+    h.tx.send(UiMsg::SurfaceCancel).unwrap();
     h.quit_and_join(Duration::from_secs(5));
 }
 

@@ -3,6 +3,16 @@
 All notable changes to iota are recorded here. The same notes, rendered, are at
 <https://iota.sh/changelog>.
 
+## Unreleased
+
+### Changed
+
+- **Notices have a row of their own.** What a copy or the editor did (`copied
+  N characters …`, `draft updated`) now shows centered on the blank row above
+  the input box, instead of replacing the status line for four seconds. The
+  status line keeps showing the model and the turn, and a notice stays visible
+  while an approval or confirm dialog is open.
+
 ## 0.14.1 - 2026-11-27
 
 ### Fixed

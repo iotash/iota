@@ -21,7 +21,7 @@
 //! their exits; one that has not exited within [`COPY_DEADLINE`] counts as failed and is killed.
 //! The sequence is written at once, in order with the frame. A copy is done
 //! when at least one way ran: a tool that succeeded, or the sequence written (OSC 52 cannot
-//! report). The outcome names the ways ([`Copied::Done`]), and the status row says them.
+//! report). The outcome names the ways ([`Copied::Done`]), and the notice row says them.
 //! A selection whose sequence would pass [`OSC52_MAX`] is not sent: terminals truncate or drop one
 //! that long, and a megabyte written with the frame stalls a slow link — a tool may still take it,
 //! and the outcome then says the sequence was left out.
@@ -52,7 +52,7 @@ pub(crate) enum CopyPath {
     Osc52,
 }
 
-/// The name the status row gives OSC 52 among the ways a copy went.
+/// The name the notice row gives OSC 52 among the ways a copy went.
 pub(crate) const OSC52_WAY: &str = "OSC 52";
 
 /// The multiplexer a session runs inside, which takes OSC 52 from iota or not.

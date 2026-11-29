@@ -1127,7 +1127,7 @@ mod tests {
     }
 
     /// Risk 6: the editor's text is applied only to the draft it was handed. One typed meanwhile wins,
-    /// and the status row says the editor's was dropped.
+    /// and the notice row says the editor's was dropped.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_draft_changed_while_editing_is_kept() {

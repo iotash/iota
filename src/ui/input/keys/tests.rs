@@ -1523,7 +1523,7 @@ fn ctrl_g_is_ignored_without_a_waiter_under_a_surface_and_after_a_dump() {
 }
 
 /// The answer (`UiMsg::Draft`): a new draft replaces the one handed out with the cursor at its end
-/// and the history walk over; the notice is the status row's; a draft changed meanwhile is kept.
+/// and the history walk over; the notice is the notice row's; a draft changed meanwhile is kept.
 #[cfg(unix)]
 #[test]
 fn the_editors_answer_replaces_the_draft_it_was_handed() {

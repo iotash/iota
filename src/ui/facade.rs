@@ -1077,7 +1077,7 @@ pub trait Ui: Send + Sync {
     fn deliver(&self, input: Input, cap: usize) -> BoxFuture<'_, Result<Delivered, UiError>>;
 
     /// Answers the draft [`Self::next_edit`] handed out: `text` replaces it — the cursor at its end — unless
-    /// the user changed the draft since (`None` leaves it), and `notice` shows on the status row a moment.
+    /// the user changed the draft since (`None` leaves it), and `notice` shows on the notice row a moment.
     fn edit_done(&self, text: Option<String>, notice: Option<String>);
 
     /// Commits blocks to the conversation (in order, batched): rows, and blocks laid out from

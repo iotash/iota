@@ -500,6 +500,18 @@ bottom_zone() {
     [ -n "$bot" ] && printf '%s\n' "$s" | sed -n "$((bot + 1))p"
 }
 
+# The frame's notice row: the spacer, the row over the UPPER separator and the queue's rows (`» …`,
+# `  … +N more`) — blank, or a transient notice centered on it.
+notice_row() {
+    local s t
+    s="$(_snap "$@")"
+    t="$(frame_top "$s")"
+    [ -n "$t" ] || return 0
+    printf '%s\n' "$s" | sed -n "1,$((t - 1))p" | awk '{ r[NR] = $0 } END {
+        for (i = NR; i > 0 && (r[i] ~ /^» / || r[i] ~ /^  … \+[0-9]+ more/); i--) {}
+        if (i > 0) print r[i] }'
+}
+
 # The completion list: the rows under the UPPER separator (the list area's top edge) and above the
 # composer, the blank gap row over the composer left out.
 list_block() {

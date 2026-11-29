@@ -9,10 +9,10 @@
 //!
 //! | the editor                       | the draft  | said                                        |
 //! |----------------------------------|------------|---------------------------------------------|
-//! | exits 0, the text as handed out  | untouched  | `draft unchanged` (status row)              |
-//! | exits 0, the text changed        | replaced   | `draft updated` (status row)                |
-//! | exits 0, the file emptied        | cleared    | `draft cleared` (status row)                |
-//! | exits non-zero                   | untouched  | `editor exited with status N — draft unchanged` (status row) |
+//! | exits 0, the text as handed out  | untouched  | `draft unchanged` (notice row)              |
+//! | exits 0, the text changed        | replaced   | `draft updated` (notice row)                |
+//! | exits 0, the file emptied        | cleared    | `draft cleared` (notice row)                |
+//! | exits non-zero                   | untouched  | `editor exited with status N — draft unchanged` (notice row) |
 //! | file gone, unreadable, not UTF-8 | untouched  | a `⚠` line in the conversation              |
 //! | command missing, does not start  | untouched  | a `⚠` line in the conversation              |
 //!

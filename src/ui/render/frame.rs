@@ -3,6 +3,7 @@
 //!
 //! Builds the pinned bottom frame as raw ANSI rows in the FIXED stacking order
 //! `[spacer][queue] ─sep─ [completion list][gap] [composer] ─sep─ [surface | status]`
+//! (the spacer is the notice row: blank, or a transient notice centered on it)
 //! — the running call's widget is not here: it is the conversation's tail block
 //! (`render/widget.rs`, docs/design/fullscreen-tui.md §尾块), tracking `rows_above`
 //! for the real-cursor offset. Every appended row is exactly one visual line (the
@@ -144,7 +145,8 @@ pub(crate) struct FrameInput<'a> {
     pub(crate) jobs: &'a [JobInfo],
     /// "Now" for every elapsed figure (injected so goldens control the clock).
     pub(crate) now: Instant,
-    /// A moment's notice in the status row's place (what a selection copied), while it lasts.
+    /// A moment's notice (what a copy or the editor did), drawn centered on the spacer row while it
+    /// lasts.
     pub(crate) notice: Option<&'a str>,
     /// How many of the frame's [`SHED_ORDER`] rows a screen too short for the completion list's
     /// highlighted item leaves out (0 = all drawn).
@@ -157,7 +159,7 @@ pub(crate) const LIST_GAP: usize = 1;
 
 /// What gives way, in this order, when the screen is too short for the composer and the completion
 /// list's highlighted item: the [`LIST_GAP`] row, the lower separator, the upper separator, then
-/// the status row (or the notice in its place). The gap and the separators are chrome; the status
+/// the status row. The gap and the separators are chrome; the status
 /// row goes before the highlighted item loses a row.
 pub(crate) const SHED_ORDER: usize = 4;
 
@@ -219,13 +221,29 @@ fn budget(width: u16, reserve: usize) -> usize {
     (width as usize).saturating_sub(reserve).max(4)
 }
 
+/// The spacer row holding `notice`: centered in `width` columns, cut to them with `…`.
+fn notice_row(notice: &str, width: u16) -> String {
+    let w = if width < 1 { 80 } else { width as usize };
+    let text = truncate_ansi(notice, w, "…");
+    let pad = " ".repeat(w.saturating_sub(ansi_width(&text)) / 2);
+    format!("{pad}{GREEN}{FAINT}{text}{RESET}")
+}
+
 /// Builds the frame rows in the fixed stacking order (model.go View, 914-1076).
 pub(crate) fn build_frame(fi: &FrameInput<'_>) -> FrameView {
     let mut rows: Vec<String> = Vec::new();
 
-    // Spacer: one CONSTANT blank row between the content side and everything
-    // input-side — it can never bounce the frame (model.go:983-988).
-    rows.push(String::new());
+    // Spacer: one CONSTANT row between the content side and everything input-side — it can never
+    // bounce the frame (model.go:983-988). It is also the notice row: a notice (what a copy or the
+    // editor did) shows here, centered, for its moment, and the row is blank otherwise. The row
+    // count is the same either way, so nothing on screen moves; and it is above the bottom zone, so
+    // the status row keeps the status and a surface taking that zone does not hide the notice.
+    // Green and faint, never reverse video: the conversation's bottom-left pill is reversed, and
+    // the two must not read as one thing.
+    rows.push(
+        fi.notice
+            .map_or_else(String::new, |n| notice_row(n, fi.width)),
+    );
 
     // Type-ahead queue: dim "»" rows; the block's bottom row carries the management
     // hint — on the overflow row instead when newest items are hidden
@@ -291,10 +309,6 @@ pub(crate) fn build_frame(fi: &FrameInput<'_>) -> FrameView {
     match fi.bottom {
         BottomZone::Surface(surface_rows) => rows.extend(surface_rows.iter().cloned()),
         BottomZone::Status if fi.shed >= SHED_ORDER => {}
-        BottomZone::Status if fi.notice.is_some() => rows.push(format!(
-            "  {GREEN}{FAINT}{}{RESET}",
-            truncate_ansi(fi.notice.unwrap_or_default(), budget(fi.width, 2), "…")
-        )),
         BottomZone::Status => rows.push(status_line(
             fi.status,
             fi.busy,

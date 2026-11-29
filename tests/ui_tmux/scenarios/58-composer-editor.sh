@@ -6,9 +6,9 @@
 # row 1c, the facade tests over the real loop); what only a real terminal shows is the handoff:
 #
 #   58.1 a stub editor that appends a line: the draft it was handed is the composer's plus one
-#        newline, the draft comes back with the line under it, the status row says `draft updated`,
+#        newline, the draft comes back with the line under it, the notice row says `draft updated`,
 #        and the draft file is gone;
-#   58.2 one that exits 1: the draft is left as it was, the status row says the status;
+#   58.2 one that exits 1: the draft is left as it was, the notice row says the status;
 #   58.3 one that empties the file: the draft is cleared, `draft cleared`;
 #   58.4 one that holds the terminal while the pane is resized (risk 4): the main screen is the
 #        editor's meanwhile, and the frame comes back at the new width with the edited draft, which
@@ -53,10 +53,10 @@ editor: $1"
     export CONFIG_BODY
 }
 
-status_has() { bottom_zone | grep -qF -- "$1"; }
-# status_says <description> <fixed string> — the status row says it (the notice shows a few seconds).
-status_says() {
-    if _poll_until 50 status_has "$2"; then ok "$1"; else bad "$1: the status row says '$(bottom_zone)'"; fi
+notice_has() { notice_row | grep -qF -- "$1"; }
+# notice_says <description> <fixed string> — the notice row says it (the notice shows a few seconds).
+notice_says() {
+    if _poll_until 50 notice_has "$2"; then ok "$1"; else bad "$1: the notice row says '$(notice_row)'"; fi
 }
 alt_on() { tm display-message -pt s '#{alternate_on}'; }
 _alt_is_v() { [ "$(alt_on)" = "$1" ]; }
@@ -72,7 +72,7 @@ type_ 'first draft'
 wait_draft 'first draft' || miss "the draft never showed"
 key C-g
 wait_draft 'added by the editor' || miss "58.1: the edited draft never came back"
-status_says "58.1: the status row says the draft was updated" 'draft updated'
+notice_says "58.1: the notice row says the draft was updated" 'draft updated'
 check "58.1: the editor was handed the draft and one newline" "$(od -c "$SCEN_TMP/ed-seen" | head -1 | tr -s ' ')" "$(printf 'first draft\n' | od -c | head -1 | tr -s ' ')"
 check "58.1: the composer's first row is the draft" "$(composer_line 1)" "first draft"
 check "58.1: …and its second the editor's line" "$(composer_line 2)" "added by the editor"
@@ -82,7 +82,7 @@ check "58.1: the alternate screen is back" "$(alt_on)" 1
 # ------------------------------------------------------------------ 58.2 a failed editor
 mode fail
 key C-g
-status_says "58.2: the status row says the exit status" 'editor exited with status 1 — draft unchanged'
+notice_says "58.2: the notice row says the exit status" 'editor exited with status 1 — draft unchanged'
 settle
 check "58.2: the draft is as it was" "$(composer_block | sed 's/ *$//' | tr '\n' '|')" "first draft|added by the editor|"
 check "58.2: the editor's text is not kept" "$(count_composer 'not kept')" 0
@@ -91,7 +91,7 @@ check "58.2: the editor's text is not kept" "$(count_composer 'not kept')" 0
 mode empty
 key C-g
 wait_draft_gone 'first draft' || miss "58.3: the draft was not cleared"
-status_says "58.3: the status row says the draft was cleared" 'draft cleared'
+notice_says "58.3: the notice row says the draft was cleared" 'draft cleared'
 settle
 check "58.3: one empty composer row" "$(composer_block | tr -d ' \n')" ""
 
@@ -164,7 +164,7 @@ key Enter
 wait_draft 'after fg' || miss "58.6: the draft never came back after fg"
 _poll_until 30 _alt_is_v 1 || bad "58.6: the alternate screen did not come back"
 check "58.6: the draft is the edited one" "$(composer_block | sed 's/ *$//' | tr '\n' '|')" "stop me|after fg|"
-status_says "58.6: the status row says the draft was updated" 'draft updated'
+notice_says "58.6: the notice row says the draft was updated" 'draft updated'
 key C-d
 gone() { ! kill -0 "$pid" 2>/dev/null; }
 _poll_until 50 gone || miss "58.6: Ctrl+D did not end the run"

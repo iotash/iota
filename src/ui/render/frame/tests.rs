@@ -39,6 +39,8 @@ struct Case {
     now: Instant,
     /// How many [`SHED_ORDER`](super::SHED_ORDER) rows the screen left out.
     shed: usize,
+    /// The notice up, if any.
+    notice: Option<String>,
 }
 
 impl Default for Case {
@@ -56,6 +58,7 @@ impl Default for Case {
             surface: None,
             now: Instant::now(),
             shed: 0,
+            notice: None,
         }
     }
 }
@@ -87,7 +90,7 @@ fn view(c: &Case) -> FrameView {
         busy: c.busy.as_ref(),
         jobs: &c.jobs,
         now: c.now,
-        notice: None,
+        notice: c.notice.as_deref(),
         shed: c.shed,
     })
 }
@@ -337,6 +340,81 @@ fn spacer_above_input_zone() {
         "",
         "no blank spacer above the queue row"
     );
+}
+
+/// The spacer is the notice row: a notice is drawn on it centered (green, faint — never the pill's
+/// reverse video) and cut to the width with `…`; without one it is blank. Either way the frame has
+/// the same rows, and the status row keeps the status.
+#[test]
+fn the_spacer_carries_the_notice_centered() {
+    const NOTE: &str =
+        "copied 14 characters (pbcopy + OSC 52) · Shift+drag selects in the terminal";
+    let status = StatusData {
+        model: "fake".to_owned(),
+        ..StatusData::default()
+    };
+    let none = view(&Case {
+        status: status.clone(),
+        ..Case::default()
+    });
+    let up = view(&Case {
+        status: status.clone(),
+        notice: Some(NOTE.to_owned()),
+        ..Case::default()
+    });
+    assert_eq!(plain(&none)[0], "", "no notice: the spacer is blank");
+    assert_eq!(up.rows.len(), none.rows.len(), "a notice moves no row");
+    // 80 columns, a 76-column notice: two spaces on its left.
+    assert_eq!(plain(&up)[0], format!("  {NOTE}"));
+    assert_eq!(up.rows[0], format!("  {GREEN}{FAINT}{NOTE}{RESET}"));
+    assert!(!up.rows[0].contains("\x1b[7m"), "never reverse video");
+    assert_eq!(
+        up.rows[1..],
+        none.rows[1..],
+        "every other row as without it"
+    );
+    let last = plain(&up).last().cloned().unwrap();
+    assert!(
+        last.contains("fake"),
+        "the status row shows the status: {last:?}"
+    );
+
+    let short = view(&Case {
+        notice: Some("draft updated".to_owned()),
+        ..Case::default()
+    });
+    assert_eq!(plain(&short)[0], format!("{}draft updated", " ".repeat(33)));
+
+    let cut = view(&Case {
+        width: 40,
+        notice: Some(NOTE.to_owned()),
+        ..Case::default()
+    });
+    let row = &plain(&cut)[0];
+    assert_eq!(str_width(row), 40, "{row:?}");
+    assert!(
+        row.starts_with("copied 14 characters") && row.ends_with('…'),
+        "{row:?}"
+    );
+}
+
+/// A surface owns the bottom zone, not the spacer: with one open the notice is still drawn and
+/// the surface's rows are as they are without it.
+#[test]
+fn a_surface_leaves_the_notice_up() {
+    let surface = vec!["Allow shell?".to_owned(), "y/n".to_owned()];
+    let bare = view(&Case {
+        surface: Some(surface.clone()),
+        ..Case::default()
+    });
+    let up = view(&Case {
+        surface: Some(surface),
+        notice: Some("draft updated".to_owned()),
+        ..Case::default()
+    });
+    assert_eq!(plain(&up)[0].trim(), "draft updated");
+    assert_eq!(up.rows[1..], bare.rows[1..], "the bottom zone untouched");
+    assert_eq!(up.map, bare.map);
 }
 
 /// Busy toggling on/off changes ZERO frame rows; the label lives on the SAME row as

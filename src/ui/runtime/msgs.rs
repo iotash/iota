@@ -137,11 +137,11 @@ pub(crate) enum UiMsg {
     /// expanded. A newer request replaces it; a dropped receiver is a revoked one.
     EditReq(oneshot::Sender<String>),
     /// What became of the draft Ctrl+G handed out (`Ui::edit_done`): `text` replaces it — only while the
-    /// draft is still what was handed out — and `notice` goes on the status row.
+    /// draft is still what was handed out — and `notice` goes on the notice row.
     Draft {
         /// The new draft; `None` leaves it as it is.
         text: Option<String>,
-        /// The status row's notice, if any.
+        /// What the notice row says, if anything.
         notice: Option<String>,
     },
     /// Job control from outside (SIGTSTP, the full screen only): hand the terminal back and stop

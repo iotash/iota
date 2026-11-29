@@ -45,7 +45,7 @@ pub(crate) const MULTI_CLICK: Duration = Duration::from_millis(500);
 /// How often a drag held at the viewport's edge scrolls one line.
 pub(crate) const EDGE_STEP: Duration = Duration::from_millis(40);
 
-/// How long the status row says what a selection copied.
+/// How long the notice row says what a selection copied.
 pub(crate) const COPIED_SHOWN: Duration = Duration::from_secs(4);
 
 /// What the mouse carries from one report to the next.
@@ -272,7 +272,7 @@ fn composer_drag(m: &mut Model, col: u16, row: u16) {
 }
 
 /// A composer drag's release: a selection is copied as a conversation release's is (the screen's
-/// copy slot, the clipboard, the status row); a press that selected nothing was a click.
+/// copy slot, the clipboard, the notice row); a press that selected nothing was a click.
 fn composer_release(m: &mut Model) {
     match m.composer.selected_text() {
         Some(text) => m.view_ops.push(ViewOp::Copy(text.to_owned())),

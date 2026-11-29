@@ -102,7 +102,7 @@ pub enum UiEvent {
     EditDone {
         /// The draft that replaces the one handed out, if any.
         text: Option<String>,
-        /// The status row's notice, if any.
+        /// What the notice row says, if anything.
         notice: Option<String>,
     },
     /// [`Ui::background_from_host`].

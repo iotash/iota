@@ -318,7 +318,7 @@ pub(crate) struct Model {
     pub(crate) frame_map: FrameMap,
     /// The match each completion-list row of the last frame belongs to (where a click lands).
     pub(crate) list_items: Vec<usize>,
-    /// What the status row says for a moment after a selection was copied, and since when.
+    /// What the notice row says for a moment after a selection was copied, and since when.
     pub(crate) copied: Option<(String, Instant)>,
     /// The key that hands a drag to the terminal's own selection (`Shift`; `Option` in iTerm2).
     pub(crate) native: &'static str,
@@ -499,7 +499,7 @@ impl Model {
         d
     }
 
-    /// What a copy became, for the status row: done, naming the ways it went (`pbcopy + OSC 52`
+    /// What a copy became, for the notice row: done, naming the ways it went (`pbcopy + OSC 52`
     /// — which clipboard has it is the user's to know: a tool's is this machine's, which may not
     /// be the one they sit at) and saying when the terminal's sequence was left out as too large
     /// (`pbcopy; too large for OSC 52`), or too large for OSC 52 with no tool to take it.
@@ -537,7 +537,8 @@ impl Model {
         self.dirty = true;
     }
 
-    /// Puts `text` in the status row's notice slot for a moment — where a copy says what it did.
+    /// Puts `text` on the notice row (the frame's spacer, centered) for a moment — where a copy or
+    /// the editor says what it did.
     pub(crate) fn flash(&mut self, text: String) {
         self.copied = Some((text, Instant::now()));
         self.dirty = true;
@@ -560,7 +561,7 @@ impl Model {
 
     /// The editor's answer (`UiMsg::Draft`): a new draft replaces the one handed out — the cursor at
     /// its end, out of the history walk — unless the draft changed since; the notice goes on the
-    /// status row.
+    /// notice row.
     fn draft_edited(&mut self, text: Option<String>, notice: Option<String>) {
         let handed_out = self.editing.take();
         let mut notice = notice;
@@ -1446,7 +1447,7 @@ pub(crate) fn run_loop<W: Write, E: EventSource>(
         if !resizing && m.exec.is_none() && m.requery.take_query(Instant::now()) {
             term.write_raw(osc::OSC11_QUERY)?;
         }
-        // A copy whose programs were running: their outcome is the status row's to say.
+        // A copy whose programs were running: their outcome is the notice row's to say.
         if !resizing
             && term.copy_pending()
             && let Some(c) = term.copy_selection()?
