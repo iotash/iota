@@ -2346,7 +2346,8 @@ fn a_short_terminal_keeps_the_composer_and_the_highlighted_item() {
 /// so the composer is two rows with the one item over it. The shed order is the same as for a
 /// one-row composer — the spacer (cut off the top), then the gap row, then the lower separator —
 /// and the real cursor is on the composer's second row, after its last character, at every
-/// height: the gap above the composer counts in the cursor's offset only while it is drawn.
+/// height: the gap above the composer counts in the cursor's offset only while it is drawn. At 5
+/// rows the composer's cap is one row, the second, and nothing else is shed.
 #[test]
 fn a_wrapped_composer_under_the_list_sheds_in_order_and_keeps_its_cursor() {
     let mut m = test_model();
@@ -2370,7 +2371,9 @@ fn a_wrapped_composer_under_the_list_sheds_in_order_and_keeps_its_cursor() {
         (8, vec!["", &sep, item, "", first, second, &sep, status]),
         (7, vec![&sep, item, "", first, second, &sep, status]),
         (6, vec![&sep, item, first, second, &sep, status]),
-        (5, vec![&sep, item, first, second, status]),
+        // 5 rows cap the composer at one (`composer::max_rows_for`): it shows the cursor's row,
+        // and the frame fits with its lower separator.
+        (5, vec![&sep, item, second, &sep, status]),
     ];
     for (lines, want) in screens {
         m.width = 80;
@@ -3168,4 +3171,65 @@ mod asked_again {
 /// Whether a replayed cell is the selection's fill (`theme::SELECTION_BG`), not reversed.
 fn filled(c: &vt100::Cell) -> bool {
     c.bgcolor() == vt100::Color::Idx(243) && !c.inverse()
+}
+
+/// The composer grows to a third of the screen (`composer::max_rows_for`): on 24 rows a 12-line
+/// draft is 8 composer rows, the frame that much taller and on the bottom rows, the conversation
+/// keeping the rest; resized to 6 rows the same draft takes 2, and the frame is the whole screen.
+#[test]
+fn a_long_draft_grows_the_composer_to_a_third_of_the_screen() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let lh = idle_loop();
+    let idle = first_separator(&grid(&parse(&lh.buf)));
+    let mut evs = Vec::new();
+    for i in 1..=12 {
+        if i > 1 {
+            evs.push(Event::Key(KeyEvent::new(
+                KeyCode::Char('j'),
+                KeyModifiers::CONTROL,
+            )));
+        }
+        evs.extend(typed(&format!("d{i:02}")));
+    }
+    for ev in evs {
+        lh.etx.send(ev).unwrap();
+    }
+    assert!(
+        lh.wait_until(Duration::from_secs(5), |h| h.contents().contains("d12")),
+        "the draft never showed:\n{}",
+        lh.contents()
+    );
+    lh.sync();
+    let seps = |g: &[String]| -> Vec<usize> {
+        g.iter()
+            .enumerate()
+            .filter(|(_, r)| r.starts_with('─'))
+            .map(|(i, _)| i)
+            .collect()
+    };
+    let want: Vec<String> = (5..=12).map(|i| format!("d{i:02}")).collect();
+
+    let g = grid(&parse(&lh.buf));
+    let dump = g.join("\n");
+    let s = seps(&g);
+    assert_eq!(s.len(), 2, "two separators:\n{dump}");
+    assert_eq!(
+        &g[s[0] + 1..s[1]],
+        want.as_slice(),
+        "8 rows, the cursor's:\n{dump}"
+    );
+    assert_eq!(s[1], 22, "the frame keeps the bottom rows:\n{dump}");
+    assert_eq!(idle - s[0], 7, "the frame is 7 rows taller:\n{dump}");
+    assert_eq!(
+        g[s[0] - 2],
+        "line-11",
+        "the conversation keeps the rest:\n{dump}"
+    );
+
+    lh.resize(80, 6);
+    let g = grid(&parse_sized(&lh.buf, 80, 6));
+    let dump = g.join("\n");
+    assert_eq!(seps(&g), [1, 4], "the frame is the whole screen:\n{dump}");
+    assert_eq!(&g[2..4], &want[6..], "2 rows on 6, the cursor's:\n{dump}");
+    lh.quit_and_join(Duration::from_secs(2));
 }

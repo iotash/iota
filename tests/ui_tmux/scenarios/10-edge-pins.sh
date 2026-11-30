@@ -101,7 +101,7 @@ key C-u
 wait_draft_gone '中文字' || miss "Ctrl+U did not clear the draft"
 
 # ------------------------------------------------- pin 3c: the cursor on a wrapped composer row (§1.4)
-# A draft wider than the row wraps INSIDE the composer (up to MAX_COMPOSER_ROWS); the real
+# A draft wider than the row wraps INSIDE the composer (up to a third of the screen's rows); the real
 # cursor must follow onto the wrapped row, at the column where the wrapped text ends — read off
 # the row itself, so the pin is about the cursor, not about where the wrap falls.
 comp="$(composer_row)"

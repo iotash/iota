@@ -125,8 +125,8 @@ For each terminal:
       half is pinned: after ←← the real cursor sits on the grapheme boundary, a mid-line
       insert moves it by the rune's two columns, a delete gives them back. Whether the IME
       follows is the emulator's half — still a look.)*
-- [x] 自动化：scenario 10, 04（app 侧）**1.4 Multi-row draft.** Build a draft long enough to wrap to 2–5 composer rows
-      (`MAX_COMPOSER_ROWS` is 5), then compose on the last row. The candidate window is
+- [x] 自动化：scenario 10, 04（app 侧）**1.4 Multi-row draft.** Build a draft long enough to wrap to 2–8 composer rows
+      (the cap is a third of the screen: 8 on 24 rows), then compose on the last row. The candidate window is
       anchored to the correct *row*, and the frame does not bounce. *(Pinned: on a 90-column
       draft and on 40 wide runes the real cursor sits on the wrapped row at the column the
       wrapped text ends on; after ESC's fold (04) it sits at the end of the second row.)*

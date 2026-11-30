@@ -12,6 +12,10 @@ All notable changes to iota are recorded here. The same notes, rendered, are at
   the input box, instead of replacing the status line for four seconds. The
   status line keeps showing the model and the turn, and a notice stays visible
   while an approval or confirm dialog is open.
+- **The input box grows to a third of the screen.** A long or multi-line
+  draft used to stop at 5 rows; it now grows up to a third of the terminal's
+  height (8 rows on a 24-row terminal, 13 on 40) and scrolls inside past
+  that. On a very short terminal it still keeps at least one row.
 
 ## 0.14.1 - 2026-11-27
 

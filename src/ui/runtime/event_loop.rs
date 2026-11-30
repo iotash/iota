@@ -77,9 +77,6 @@ pub(crate) const JOB_TICK: Duration = Duration::from_secs(1);
 /// Poll cap while a preview is streaming (the spike's hot-loop cadence).
 pub(crate) const STREAM_POLL_CAP: Duration = Duration::from_millis(25);
 
-/// Composer growth cap (model.go:29; `TUI_CONTRACTS` §8).
-pub(crate) const MAX_COMPOSER_ROWS: usize = 5;
-
 /// State shared between the facade handle (WP45) and this loop thread.
 pub(crate) struct LoopShared {
     /// Terminal width in columns (starts 80; resize stores).
@@ -1118,6 +1115,10 @@ impl Model {
     pub(crate) fn frame_view(&mut self) -> FrameView {
         let dark = self.dark;
         let fw = self.width.max(1);
+        // The composer grows to a third of the screen (`composer::max_rows_for`); every other
+        // reader of its geometry (a click, a drag) then reads the cap this frame was drawn with.
+        self.composer
+            .set_max_rows(crate::ui::input::composer::max_rows_for(self.height));
         let composer_rows = self.composer.rows(fw);
         let now = Instant::now();
         let busy = self.busy_view(now);

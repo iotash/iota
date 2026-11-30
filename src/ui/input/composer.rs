@@ -1,14 +1,15 @@
 //! The self-built composer (`TUI_DESIGN` §5; spike G3): grapheme cursor, CJK columns via
-//! the `crate::text::width` ruler, soft wrap at the full width (no prompt glyph), 1..=5 rows with a derived
-//! scroll viewport, real-cursor export, the ↑ history ring, and the completion-cycle
+//! the `crate::text::width` ruler, soft wrap at the full width (no prompt glyph), 1..=a third of the screen's
+//! rows with a derived scroll viewport, real-cursor export, the ↑ history ring, and the completion-cycle
 //! state the suggest module reads.
 //!
 //! Layout is computed per call from the width the frame passes in (`rows`/`cursor_pos`)
 //! — the composer stores no width, so a resize needs no notification (Go called
 //! `ta.SetWidth`; here the next draw simply re-wraps). The height follows the wrapped
-//! row count — newline breaks and soft wraps alike — clamped to `MAX_COMPOSER_ROWS`
-//! (model.go resizeComposer; a multi-line draft counts its wrapped rows, not its logical
-//! lines — `DIVERGENCES.md` X-65).
+//! row count — newline breaks and soft wraps alike — clamped to the composer's cap, which the
+//! frame sets from the screen's height on every draw ([`max_rows_for`]: a third of the rows, at
+//! least one; a multi-line draft counts its wrapped rows, not its logical lines —
+//! `DIVERGENCES.md` X-65).
 //!
 //! The selection (`mouse.rs`: a press and a drag on the composer, a double-click for the word
 //! under the pointer by the conversation's rule, a triple-click for the whole draft) is an anchor and a focus,
@@ -23,7 +24,19 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::editor::Editor;
 use crate::ui::render::selection;
-use crate::ui::runtime::event_loop::MAX_COMPOSER_ROWS;
+
+/// The growth cap a composer starts with, until the frame sets the screen's ([`max_rows_for`]):
+/// the inline era's 5 rows (model.go:29), which the unit tests that drive a bare composer pin.
+const DEFAULT_MAX_ROWS: usize = 5;
+
+/// The composer's growth cap on a screen `height` rows tall: a third of it, never less than one
+/// row — 24 rows → 8, 40 → 13, 10 → 3, 6 → 2, 3 → 1. A short screen needs nothing more: the
+/// composer is never shed (`frame::SHED_ORDER`), and a frame taller than the screen keeps its
+/// bottom (`FrameMap::cut_for`) — on 6 rows the 2 composer rows, the separators and the status
+/// row are the whole frame, and the conversation keeps what is left.
+pub(crate) fn max_rows_for(height: u16) -> usize {
+    usize::from(height / 3).max(1)
+}
 
 /// The composer state (model.go `ta` + the history/suggest model fields — the loop
 /// model is WP44-frozen, so the WP46 state lives here).
@@ -45,6 +58,8 @@ pub(crate) struct Composer {
     pub(crate) suggestion_top: usize,
     /// The selection: (anchor, focus) byte offsets, either order; empty when they are equal.
     sel: Option<(usize, usize)>,
+    /// The growth cap: the most rows the composer takes ([`Composer::set_max_rows`]).
+    max_rows: usize,
 }
 
 /// The display columns `s` takes under the wrap walk's ruler (every grapheme one column at least).
@@ -97,7 +112,14 @@ impl Composer {
             suggestion_index: None,
             suggestion_top: 0,
             sel: None,
+            max_rows: DEFAULT_MAX_ROWS,
         }
+    }
+
+    /// Sets the growth cap (at least one row): the frame passes [`max_rows_for`] the screen's
+    /// height before it lays the composer out, so a resize takes effect on the next draw.
+    pub(crate) fn set_max_rows(&mut self, n: usize) {
+        self.max_rows = n.max(1);
     }
 
     /// The raw draft (paste tags kept — expansion happens in `paste::make_input`).
@@ -205,7 +227,7 @@ impl Composer {
         let w = content_width(width);
         let value = self.editor.value();
         let spans = wrap_spans(value, w);
-        let h = Self::effective_height(spans.len());
+        let h = self.effective_height(spans.len());
         let offset = Self::scroll_offset(self.cursor_rowcol(w).0, h);
         let mut out = Vec::new();
         for (vi, &(s, e)) in spans.iter().skip(offset).take(h).enumerate() {
@@ -225,10 +247,10 @@ impl Composer {
     }
 
     /// The height the frame renders: the wrapped row count, newline breaks included,
-    /// clamped to 1..=`MAX_COMPOSER_ROWS` (model.go resizeComposer). A long logical line
+    /// clamped to 1..=the growth cap (model.go resizeComposer). A long logical line
     /// inside a multi-line draft grows the box by every row it wraps to (X-65).
-    fn effective_height(total_rows: usize) -> usize {
-        total_rows.clamp(1, MAX_COMPOSER_ROWS)
+    fn effective_height(&self, total_rows: usize) -> usize {
+        total_rows.clamp(1, self.max_rows)
     }
 
     /// The cursor's (display row, display column) under the same wrap walk as
@@ -272,7 +294,7 @@ impl Composer {
     pub(crate) fn rows(&self, width: u16) -> Vec<String> {
         let w = content_width(width);
         let spans = wrap_spans(self.editor.value(), w);
-        let h = Self::effective_height(spans.len());
+        let h = self.effective_height(spans.len());
         let (cursor_row, _) = self.cursor_rowcol(w);
         let offset = Self::scroll_offset(cursor_row, h);
         (0..h)
@@ -291,7 +313,7 @@ impl Composer {
     pub(crate) fn cursor_pos(&self, width: u16) -> (u16, u16) {
         let w = content_width(width);
         let total = wrap_spans(self.editor.value(), w).len();
-        let h = Self::effective_height(total);
+        let h = self.effective_height(total);
         let (cursor_row, cursor_col) = self.cursor_rowcol(w);
         let offset = Self::scroll_offset(cursor_row, h);
         (
@@ -315,7 +337,7 @@ impl Composer {
     fn offset_at(&self, col: u16, row: usize, width: u16) -> usize {
         let w = content_width(width);
         let spans = wrap_spans(self.editor.value(), w);
-        let h = Self::effective_height(spans.len());
+        let h = self.effective_height(spans.len());
         let (cursor_row, _) = self.cursor_rowcol(w);
         let offset = Self::scroll_offset(cursor_row, h);
         let Some(&(start, end)) = spans.get(offset + row) else {
@@ -482,7 +504,7 @@ mod tests {
 
     use crate::text::ansi::strip_sgr;
     use crate::text::width::str_width;
-    use crate::ui::input::composer::Composer;
+    use crate::ui::input::composer::{Composer, max_rows_for};
 
     use crate::ui::facade::{Panel, StatusData, Suggestion, TabbedSpec};
     use crate::ui::runtime::msgs::UiMsg;
@@ -896,7 +918,7 @@ mod tests {
     }
 
     /// Wrap math: soft wrap at the full width in display columns, a wide rune never split; a
-    /// single logical line follows its wrapped height 1..=5; scrolled viewports snap back
+    /// single logical line follows its wrapped height 1..=5 (the default cap); scrolled viewports snap back
     /// once the content fits; Enter collapse resets to one row.
     #[test]
     fn composer_wrap_growth_scroll_and_collapse() {
@@ -939,6 +961,36 @@ mod tests {
         // Enter collapse sheds the bottom rows back to one empty row.
         c.reset();
         assert_eq!(c.rows(8), [""]);
+    }
+
+    /// The growth cap is a third of the screen's rows, one at least.
+    #[test]
+    fn the_cap_is_a_third_of_the_screen() {
+        for (height, cap) in [(24, 8), (40, 13), (10, 3), (6, 2), (3, 1), (1, 1), (0, 1)] {
+            assert_eq!(max_rows_for(height), cap, "{height} rows");
+        }
+    }
+
+    /// A draft longer than the cap shows the cap's rows and scrolls to keep the cursor; a short
+    /// draft still collapses to one row.
+    #[test]
+    fn a_larger_cap_shows_its_rows_and_scrolls_to_the_cursor() {
+        let mut c = Composer::new();
+        c.set_max_rows(max_rows_for(24));
+        let draft: String = ('a'..='j').map(|ch| ch.to_string().repeat(8)).collect();
+        c.set_value(&draft); // width 8 → 10 wrapped rows a…j
+        let rows = c.rows(8);
+        assert_eq!(rows.len(), 8, "the cap's rows");
+        assert_eq!(rows[0], "cccccccc", "the top rows scroll out");
+        assert_eq!(rows[7], "jjjjjjjj");
+        assert_eq!(c.cursor_pos(8), (8, 7), "cursor on the last visible row");
+        c.handle_edit_key(&key(KeyCode::Home), 8);
+        assert_eq!(c.rows(8)[0], "aaaaaaaa", "Home snaps back to the top");
+        assert_eq!(c.cursor_pos(8), (0, 0));
+        c.set_value("short");
+        assert_eq!(c.rows(8), ["short"], "a short draft is one row");
+        c.set_max_rows(0);
+        assert_eq!(c.rows(8), ["short"], "the cap is one row at least");
     }
 
     /// A multi-line draft grows by its WRAPPED rows, not its logical lines (X-65): a 200-column
