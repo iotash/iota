@@ -695,6 +695,35 @@ mod tests {
         assert_eq!(whole(&blocks, 0, 40), "fn main() {\n    body();\n}");
     }
 
+    /// A display-math block copies without its two-column margin, as a code block does; its rows
+    /// keep their own alignment (every row loses the same two columns).
+    #[test]
+    fn a_math_blocks_copy_has_no_margin() {
+        let blocks = reply("$$\n\\frac{a+b}{c}\n$$\n", 40);
+        let rows: Vec<&str> = blocks[0].iter().map(|l| l.text.as_str()).collect();
+        assert!(
+            rows.len() > 1 && rows.iter().all(|r| r.starts_with("  ")),
+            "{rows:?}"
+        );
+        let want: Vec<&str> = rows.iter().map(|r| r[2..].trim_end()).collect();
+        assert_eq!(whole(&blocks, 0, 40), want.join("\n"));
+    }
+
+    /// A math row the SCREEN wraps keeps its margin as decoration on its first segment only, and
+    /// copies back as the formula's row without it.
+    #[test]
+    fn a_math_row_the_screen_wrapped_keeps_its_margin_on_the_first_segment() {
+        let rows = crate::markdown::blocks::math::render_math("x + y + z + w", 80);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let formula = rows[0].text[2..].to_owned();
+        let block = crate::text::line::screen_wrap(rows[0].clone(), 6);
+        assert!(block.len() > 2, "{block:?}");
+        assert_eq!(block[0].copy.skip, 2);
+        assert!(block[1..].iter().all(|l| l.copy.skip == 0), "{block:?}");
+        let last = block.len() - 1;
+        assert_eq!(copy(&block, (0, 0), (last, 6)), formula);
+    }
+
     /// A selection that ends inside a continuation keeps the columns it covers there.
     #[test]
     fn a_selection_ending_inside_a_continuation_keeps_its_columns() {

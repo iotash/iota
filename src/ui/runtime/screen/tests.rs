@@ -1752,6 +1752,24 @@ fn a_drag_over_a_code_block_lights_no_margin() {
     assert!((2..6).all(|c| lit[1][c]), "the code's own indent is lit");
 }
 
+/// A display-math block's two-column margin is decoration, as a code block's is: a drag over it
+/// lights none of it, and every glyph of the formula.
+#[test]
+fn a_drag_over_a_math_block_lights_no_margin() {
+    let (rows, lit) = lit_after_dragging_over("$$\n\\frac{a+b}{c}\n$$\n");
+    let math: Vec<usize> = (0..rows.len())
+        .filter(|&r| !rows[r].trim().is_empty())
+        .collect();
+    assert!(math.len() > 1, "{rows:#?}");
+    for &r in &math {
+        assert!(rows[r].starts_with("  "), "{rows:#?}");
+        assert!(!lit[r][0] && !lit[r][1], "row {r} lights the margin");
+        for c in glyphs(&rows[r]) {
+            assert!(lit[r][c], "row {r} col {c} unlit: {:?}", rows[r]);
+        }
+    }
+}
+
 /// A loose list's spacer row copies nothing, so a drag over it lights nothing there; the items'
 /// markers and text are lit.
 #[test]

@@ -12,7 +12,8 @@ All notable changes to iota are recorded here. The same notes, rendered, are at
   quote as one line again (the space the wrap took is put back, a word it cut
   is whole again), and leaves out what is only drawn: a list's hanging indent,
   the `│` bar of a quote, the `▌` bar and margin of your own messages, the
-  left margin of a code block (the code's own indentation is kept). What is
+  left margin of a code block (the code's own indentation is kept) or of a
+  display formula. What is
   left out is not highlighted either: the selection lights exactly what will
   be copied. Several items of a list copy as Markdown (`- item`, `3. item`,
   `- [x] item`, nested items two spaces in, no blank lines between items),

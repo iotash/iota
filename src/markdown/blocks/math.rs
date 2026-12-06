@@ -66,12 +66,15 @@ impl MathBlock {
 }
 
 /// The 2D layout of a display formula's source at `width`, each row behind [`MATH_INDENT`].
+///
+/// For a copy (math-margin, owner 2026-12-06) the margin is decoration on every row, as the code
+/// block's is: only the formula's own columns copy and light.
 pub(crate) fn render_math(src: &str, width: usize) -> Vec<Line> {
     let width = width.saturating_sub(MATH_INDENT.len());
     let (block, _ok) = crate::mathtext::render_2d(src, width);
     block
         .split('\n')
-        .map(|r| Line::new(format!("{MATH_INDENT}{r}")))
+        .map(|r| Line::new(r).behind(MATH_INDENT, MATH_INDENT.len(), true))
         .collect()
 }
 
