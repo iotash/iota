@@ -11,8 +11,8 @@
 #     row again at 160;
 #   * the QUOTE's `│` bar is on every row it wraps onto;
 #   * the spacing reads the same: as many blank rows as at 80, never two in a row.
-# Then, at 60 (the review's B1): a drag over the table and the code block copies them line for
-# line, as shown — a laid-out block is many lines, never joined into one.
+# Then, at 60 (the review's B1, copy-joins): a drag over the table and the code block copies the
+# table as a pipe table and every wrapped line as one line — text, not the picture of the screen.
 # shellcheck source=../lib.sh
 . "${TMUX_LIB:?}"
 
@@ -74,20 +74,24 @@ for w in 80 160 60; do
 done
 [ "$(printf '%s\n' "$(reply)" | sed -n '/quotehead/,/^$/p' | grep -c '^│ ' | tr -d ' ')" -gt 1 ] && ok "60: the quote wraps onto more than one row" || bad "60: the quote did not wrap"
 
-# The copy, at 60 columns: drag from the table's top border to the end of the code block.
+# The copy, at 60 columns (copy-joins): drag from the table's top border to the end of the code
+# block — the table comes back as a pipe table (the same at any width), not its box; the wrapped
+# list item and the code line the layout wrapped are one line each again.
 shot="$(cap)"
 top="$(printf '%s\n' "$shot" | grep -n '^┌' | head -1 | cut -d: -f1)"
 bot="$(printf '%s\n' "$shot" | grep -n '^  }$' | head -1 | cut -d: -f1)"
 if [ -n "$top" ] && [ -n "$bot" ]; then
-    want="$(printf '%s\n' "$shot" | sed -n "${top},${bot}p" | sed 's/ *$//')"
     mouse 0 1 "$top"
     mouse 32 60 "$bot"
     mouse 0 60 "$bot" m
     _buffer() { tm show-buffer 2>/dev/null; }
     _has_buffer() { _buffer | grep -qF 'fn main'; }
     _poll_until 100 _has_buffer || miss "the drag over the table and the code block copied nothing"
-    check "the copy has the table's and the code block's lines apart" "$(_buffer | wc -l | tr -d ' ')" "$(($(printf '%s\n' "$want" | wc -l | tr -d ' ') - 1))"
-    check "…and is the rows as shown, line for line" "$(_buffer)" "$want"
+    want_table="$(printf '%s\n' '| name | what it does |' '|---|---|' '| region | stages the rows a preview replaces, in the frame above the composer |' '| conversation | holds every committed block and lays each one out at the width |')"
+    check "the table copies as a pipe table" "$(_buffer | head -4)" "$want_table"
+    check "…and none of its box" "$(_buffer | grep -c '[┌┐└┘├┤│─]' | tr -d ' ')" 0
+    check "the wrapped item is one line" "$(_buffer | grep -cxF ' 1. listone has text long enough to wrap at sixty columns and then keep going a little' | tr -d ' ')" 1
+    check "the wrapped code line is one line" "$(_buffer | grep -cxE '      let s = "q{70}";' | tr -d ' ')" 1
 else
     bad "the table or the code block is not on screen at 60 (top=$top bot=$bot)"
 fi
