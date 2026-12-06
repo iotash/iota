@@ -37,6 +37,7 @@ use std::collections::VecDeque;
 use crate::text::ansi::{ansi_width, strip_ansi, wrap_ansi};
 use crate::text::line::{CopyMap, Line};
 use crate::ui::block::{Block, Live, LiveId};
+use crate::ui::render::selection::{self, Selection};
 use crate::ui::render::theme::{FAINT, RESET};
 use crate::ui::surface::search::{highlight_line, match_ranges};
 
@@ -750,6 +751,26 @@ impl Conversation {
                     copy: l.copy,
                 })
                 .collect(),
+        )
+    }
+
+    /// The least indent of the list items of block `n` that `sel` reaches, as laid out at
+    /// `width`, when it reaches two or more ([`selection::list_indent`]: markdown form) — asked of
+    /// the whole block, so the fill agrees with the copy when the drag's first rows are scrolled
+    /// out of view.
+    pub(crate) fn list_indent(&self, sel: &Selection, n: u64, width: usize) -> Option<usize> {
+        let cache = self.rows.get(self.index_of(n)?)?.cache.as_ref()?;
+        if cache.width != width {
+            return None;
+        }
+        selection::list_indent(
+            sel,
+            n,
+            cache
+                .copy
+                .iter()
+                .zip(&cache.lines)
+                .map(|(m, l)| (m, ansi_width(l))),
         )
     }
 

@@ -325,6 +325,7 @@ fn build_list(items: &[ListItem], min_width: usize, color: bool, width: usize) -
                     );
                     let mut row = Line::joined(text, Join::Start, pad_w);
                     row.copy.item = Some(item(Some(Head {
+                        pad: pad_w,
                         text: w + 1,
                         marker: marker.clone(),
                     })));

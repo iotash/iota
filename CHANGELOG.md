@@ -15,7 +15,9 @@ All notable changes to iota are recorded here. The same notes, rendered, are at
   left margin of a code block (the code's own indentation is kept). What is
   left out is not highlighted either: the selection lights exactly what will
   be copied. Several items of a list copy as Markdown (`- item`, `3. item`,
-  `- [x] item`, nested items two spaces in, no blank lines between items);
+  `- [x] item`, nested items two spaces in, no blank lines between items),
+  every item with its marker and indent — the first one too when the drag
+  starts in the middle of its text — and that marker and indent highlighted;
   one item copies as you see it. A table copies as a Markdown table
   (`| a | b |` with its header and `|---|` row) that pastes back into a chat
   or a document as a table; a selection inside one cell copies just that

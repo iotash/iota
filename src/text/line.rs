@@ -80,6 +80,9 @@ pub struct Item {
 /// `skip` on) and the marker it copies with in markdown form (`- `, `3. `, `- [ ] `, `- [x] `).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Head {
+    /// The pad that right-aligns its marker among its list's (` 9.` beside `10.`), right before
+    /// the marker: alignment, not content — never copied, never lit, in either form.
+    pub pad: usize,
     /// The column the item's text starts at.
     pub text: usize,
     /// The marker it copies with in markdown form, its space included.

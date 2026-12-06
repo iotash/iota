@@ -1558,6 +1558,125 @@ fn lit_after_dragging_over(md: &str) -> (Vec<String>, Vec<Vec<bool>>) {
     (grid(&p)[..20].to_vec(), lit)
 }
 
+/// A list's blocks pushed at 40 columns, dragged from screen (row, col) `from` to `to` and
+/// released: what the release copied, and for each screen row the columns lit while the
+/// selection was drawn.
+fn drag_list(md: &str, from: (u16, u16), to: (u16, u16)) -> (String, Vec<Vec<usize>>) {
+    let (mut s, buf) = mouse_screen(40, 24);
+    s.push(crate::ui::testutil::markdown_blocks(md));
+    s.draw_frame(&frame(40), None).unwrap();
+    select(
+        &mut s,
+        SelectOp::Press {
+            col: from.1,
+            row: from.0,
+            clicks: 1,
+        },
+    );
+    select(
+        &mut s,
+        SelectOp::Drag {
+            col: to.1,
+            row: to.0,
+        },
+    );
+    s.draw_frame(&frame(40), None).unwrap();
+    let p = replay(&buf, 24, 40);
+    let lit = (0..20)
+        .map(|r| {
+            (0..40)
+                .filter(|&c| p.screen().cell(r, c).is_some_and(filled))
+                .map(usize::from)
+                .collect()
+        })
+        .collect();
+    select(&mut s, SelectOp::Release);
+    let copied = s.take_copied().expect("the drag copies");
+    assert!(!copied.contains('\t'), "never a tab: {copied:?}");
+    (copied, lit)
+}
+
+/// The owner's case (copy-list-prefix, 2026-12-06): a drag starting inside the first item's text
+/// writes and lights that item's marker like every later item's — and, nested, its indent too.
+/// What follows the prefix is only the text selected.
+#[test]
+fn a_drag_from_inside_the_first_items_text_writes_and_lights_its_marker() {
+    let (copied, lit) = drag_list("- alpha\n- beta\n- gamma\n", (0, 3), (2, 39));
+    assert_eq!(copied, "- lpha\n- beta\n- gamma");
+    assert_eq!(
+        lit[0],
+        [0, 1, 3, 4, 5, 6],
+        "the marker, then the text selected"
+    );
+    assert_eq!(lit[1], (0..6).collect::<Vec<_>>());
+
+    let (copied, lit) = drag_list("- outer\n  - alpha\n- beta\n- gamma\n", (1, 5), (3, 39));
+    assert_eq!(copied, "  - lpha\n- beta\n- gamma");
+    assert_eq!(
+        lit[1],
+        [0, 1, 2, 3, 5, 6, 7, 8],
+        "indent and marker, then the text"
+    );
+    assert!(lit[0].is_empty(), "the row above the drag");
+}
+
+/// Starting before the marker changes nothing: the same copy, each prefix column lit once.
+#[test]
+fn a_drag_from_before_the_marker_copies_and_lights_the_prefix_once() {
+    let (copied, lit) = drag_list("- alpha\n- beta\n- gamma\n", (0, 0), (2, 39));
+    assert_eq!(copied, "- alpha\n- beta\n- gamma");
+    assert_eq!(lit[0], (0..7).collect::<Vec<_>>());
+
+    let (copied, lit) = drag_list("- outer\n  - alpha\n- beta\n- gamma\n", (1, 0), (3, 39));
+    assert_eq!(copied, "  - alpha\n- beta\n- gamma");
+    assert_eq!(lit[1], (0..9).collect::<Vec<_>>());
+}
+
+/// A nested item that is the shallowest one reached: the dedent takes its whole indent off, so
+/// none is written and none is lit — only its marker and text, like its sibling's.
+#[test]
+fn a_dedented_nested_item_writes_and_lights_no_indent() {
+    let (copied, lit) = drag_list("- outer\n  - alpha\n  - beta\n", (1, 5), (2, 39));
+    assert_eq!(copied, "- lpha\n- beta");
+    assert_eq!(lit[1], [2, 3, 5, 6, 7, 8]);
+    assert_eq!(lit[2], (2..8).collect::<Vec<_>>());
+}
+
+/// The pad that right-aligns ` 1.` beside `10.` is alignment, not content: never written, never
+/// lit — so a nested item's lit prefix is two spans, its indent and its marker.
+#[test]
+fn the_alignment_pad_of_a_number_is_never_lit() {
+    let (copied, lit) = drag_list("1. alpha\n10. beta\n", (0, 5), (1, 39));
+    assert_eq!(copied, "1. lpha\n10. beta");
+    assert_eq!(lit[0], [1, 2, 3, 5, 6, 7, 8]);
+    assert_eq!(lit[1], (0..8).collect::<Vec<_>>());
+
+    let (copied, lit) = drag_list("- outer\n  1. alpha\n  10. beta\n- end\n", (1, 0), (3, 39));
+    assert_eq!(copied, "  1. alpha\n  10. beta\n- end");
+    assert_eq!(
+        lit[1],
+        [0, 1, 3, 4, 5, 6, 7, 8, 9, 10],
+        "column 2, the pad, dark"
+    );
+    assert_eq!(lit[2], (0..10).collect::<Vec<_>>());
+}
+
+/// One item alone copies as drawn, unchanged: the marker whole or not at all, the nesting indent
+/// neither copied nor lit.
+#[test]
+fn one_item_alone_copies_as_drawn() {
+    let md = "- outer\n  - alpha\n  - beta\n";
+    let (copied, lit) = drag_list(md, (1, 0), (1, 39));
+    assert_eq!(copied, "• alpha");
+    assert_eq!(lit[1], (2..9).collect::<Vec<_>>());
+    let (copied, lit) = drag_list(md, (1, 3), (1, 39));
+    assert_eq!(copied, "alpha", "from inside the marker: no marker");
+    assert_eq!(lit[1], (4..9).collect::<Vec<_>>());
+    let (copied, lit) = drag_list(md, (1, 5), (1, 39));
+    assert_eq!(copied, "lpha");
+    assert_eq!(lit[1], (5..9).collect::<Vec<_>>());
+}
+
 /// The columns of `row` that hold a glyph (not a blank).
 fn glyphs(row: &str) -> Vec<usize> {
     row.chars()
