@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use crate::text;
 use crate::text::ansi::truncate_ansi;
+use crate::text::line::Line;
 use crate::ui::block::Layout;
 
 use super::frame::SPINNER_FRAMES;
@@ -59,7 +60,7 @@ impl CallWidget {
 }
 
 impl Layout for CallWidget {
-    fn lines(&self, width: usize) -> Vec<String> {
+    fn lines(&self, width: usize) -> Vec<Line> {
         // The label renders as supplied, so a streamed tool call's header looks exactly like its
         // final committed form (model.go:954). The cancel hint is the status line's alone
         // (docs/design/busy-span.md §3.4, point 6): one place, where it never moves.
@@ -72,7 +73,7 @@ impl Layout for CallWidget {
         ));
         rows.extend(self.body.iter().map(|l| row(l)));
         rows.extend(self.status.as_deref().map(row));
-        rows
+        rows.into_iter().map(Line::new).collect()
     }
 }
 

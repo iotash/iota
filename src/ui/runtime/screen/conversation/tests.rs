@@ -197,7 +197,7 @@ fn an_entry_is_forty_bytes_and_a_row_that_fits_caches_nothing() {
 /// A layout with nothing to show — what a block that closes empty lays out to.
 struct Nothing;
 impl crate::ui::block::Layout for Nothing {
-    fn lines(&self, _width: usize) -> Vec<String> {
+    fn lines(&self, _width: usize) -> Vec<crate::text::line::Line> {
         Vec::new()
     }
 }
@@ -262,7 +262,7 @@ fn a_hyperlink_copies_and_searches_as_the_text_on_screen() {
     c.push(vec![Block::Row(row)]);
     assert_eq!(
         c.plain_lines(0, 40),
-        Some(vec![("see docs now".to_owned(), false)])
+        Some(vec![crate::text::line::Line::new("see docs now")])
     );
     let mut search = Search::new(&c, 0);
     search.set_query(&mut c, "example", 40);

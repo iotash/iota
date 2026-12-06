@@ -22,7 +22,7 @@ fn snap(body: &[&str], since: Option<Instant>) -> RegionSnapshot {
 }
 
 fn plain(w: &CallWidget, width: usize) -> Vec<String> {
-    w.lines(width).iter().map(|l| strip_ansi(l)).collect()
+    w.lines(width).iter().map(|l| strip_ansi(&l.text)).collect()
 }
 
 /// No label, no widget: the frame draws nothing for it.
@@ -97,7 +97,7 @@ fn rows_cut_at_width_less_four() {
             assert_eq!(str_width(r), 2 + room, "width {width}: {r:?}");
             assert!(r.ends_with('…'), "width {width}: {r:?}");
         }
-        assert_eq!(ansi_width(&w.lines(width)[0]), str_width(&rows[0]));
+        assert_eq!(ansi_width(&w.lines(width)[0].text), str_width(&rows[0]));
     }
 }
 
@@ -106,7 +106,7 @@ fn rows_cut_at_width_less_four() {
 #[test]
 fn region_rendering() {
     let w = CallWidget::new(&snap(&["|src|"], Some(Instant::now())), 0, Instant::now()).unwrap();
-    let lines = w.lines(80);
+    let lines = crate::text::line::texts(w.lines(80));
     let rows = plain(&w, 80);
     assert!(rows[0].contains("[shell sleep 4]"), "header: {rows:#?}");
     assert!(

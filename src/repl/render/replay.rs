@@ -412,7 +412,7 @@ mod tests {
     /// The user block the echo lays out, at `width`.
     fn print_user_block(display: &str, width: usize, claimed: Option<&str>) -> Vec<String> {
         use crate::ui::facade::Layout as _;
-        crate::ui::facade::UserBlock::new(display, claimed).lines(width)
+        crate::text::line::texts(crate::ui::facade::UserBlock::new(display, claimed).lines(width))
     }
 
     #[test]

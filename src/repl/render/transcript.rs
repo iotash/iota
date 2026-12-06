@@ -481,7 +481,7 @@ struct ErrorRows {
 }
 
 impl Layout for ErrorRows {
-    fn lines(&self, width: usize) -> Vec<String> {
+    fn lines(&self, width: usize) -> Vec<crate::text::line::Line> {
         let wrap_at = width.saturating_sub(5).max(20);
         let mut lines = vec![red(&format!("✗ {}", self.headline))];
         let mut indent = "  ⎿ ";
@@ -497,6 +497,9 @@ impl Layout for ErrorRows {
             }
         }
         lines
+            .into_iter()
+            .map(crate::text::line::Line::new)
+            .collect()
     }
 }
 

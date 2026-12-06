@@ -1194,12 +1194,13 @@ fn the_edge_scroll_speeds_up_with_the_distance_below_the_viewport() {
     assert_eq!(top_after(10), "line-007", "three below: seven lines");
 }
 
-/// Copying laid-out blocks (S7a review B1): a drag over a code block and a table copies them line
-/// for line, as shown — a laid-out block is many lines, not one row wrapped into segments — and a
-/// triple-click inside one copies the one line under the pointer. A row the screen wraps still
-/// copies back as the one line it was committed as.
+/// Copying laid-out blocks (S7a review B1, copy-joins): a drag over a code block and a table copies
+/// the code line for line — a laid-out block is many lines, not one row wrapped into segments —
+/// and the table as a pipe table, never its box; a triple-click inside one copies the one line
+/// under the pointer. A row the screen wraps still copies back as the one line it was committed
+/// as.
 #[test]
-fn a_drag_over_a_code_block_and_a_table_copies_them_line_for_line() {
+fn a_drag_over_a_code_block_and_a_table_copies_the_code_and_the_table_as_text() {
     let (mut s, _buf) = mouse_screen(60, 20);
     let long = format!("tail-{}", "w".repeat(90));
     let mut blocks = crate::ui::testutil::markdown_blocks(
@@ -1228,11 +1229,9 @@ fn a_drag_over_a_code_block_and_a_table_copies_them_line_for_line() {
             "      body();",
             "  }",
             "",
-            "┌─────┬─────┐",
-            "│ a   │ b   │",
-            "├─────┼─────┤",
-            "│ 1   │ 2   │",
-            "└─────┴─────┘",
+            "| a | b |",
+            "|---|---|",
+            "| 1 | 2 |",
             &long,
         ]
         .join("\n")
@@ -1293,7 +1292,7 @@ fn a_drag_over_a_growing_code_block_holds_the_view_and_copies_its_lines() {
 fn a_triple_click_on_an_empty_block_copies_nothing_and_the_marks_stay_on_their_rows() {
     struct Nothing;
     impl crate::ui::block::Layout for Nothing {
-        fn lines(&self, _width: usize) -> Vec<String> {
+        fn lines(&self, _width: usize) -> Vec<crate::text::line::Line> {
             Vec::new()
         }
     }

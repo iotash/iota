@@ -15,8 +15,10 @@ use crate::ui::testutil::SharedBuf;
 struct Lines(usize);
 
 impl Layout for Lines {
-    fn lines(&self, _width: usize) -> Vec<String> {
-        (0..self.0).map(|i| format!("tail-{i}")).collect()
+    fn lines(&self, _width: usize) -> Vec<crate::text::line::Line> {
+        (0..self.0)
+            .map(|i| crate::text::line::Line::new(format!("tail-{i}")))
+            .collect()
     }
 }
 

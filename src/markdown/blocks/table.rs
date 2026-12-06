@@ -15,6 +15,7 @@ use crate::markdown::fragment::{Fragment, Source};
 use crate::markdown::inline::{DIM, highlight_inline, strip_inline_markdown};
 use crate::markdown::style::Style;
 use crate::text::ansi::{ansi_width, escape_len_at, sgr_carry};
+use crate::text::line::{Cell, CopyMap, Join, Line};
 use crate::text::width::{cluster_width, graphemes, str_width};
 
 /// Minimum rendered column width (markdown.go:1629-1643).
@@ -199,15 +200,18 @@ impl TableBlock {
 /// header (the data row just before the first separator) goes in as an ordinary first
 /// row, NOT via a header API — Go's clamps header cells to one line, which broke
 /// multi-line `<br>` headers.
+///
+/// Every line carries its cells (copy-joins): a border none, a row's line the span of each cell
+/// that has a piece on it — so a copy can give the table back as a table, not as its drawing.
 pub(crate) fn render_table(
     rows: &[Vec<String>],
     seps: &[bool],
     width: usize,
     color: bool,
-) -> String {
+) -> Vec<Line> {
     let max_cols = rows.iter().map(Vec::len).max().unwrap_or(0);
     if max_cols == 0 {
-        return String::new();
+        return Vec::new();
     }
 
     // The header is the data row immediately before the first separator with index>0
@@ -220,30 +224,29 @@ pub(crate) fn render_table(
 
     let col_widths = column_widths(rows, max_cols, width);
 
-    let border = |l: char, mid: char, r: char| -> String {
+    let border = |l: char, mid: char, r: char| -> Line {
         let spans: Vec<String> = col_widths.iter().map(|w| "─".repeat(w + 2)).collect();
         let mut row = String::new();
         row.push(l);
         row.push_str(&spans.join(&mid.to_string()));
         row.push(r);
-        DIM.render(&row, color)
+        table_line(DIM.render(&row, color), Vec::new())
     };
     let bar = DIM.render("│", color);
 
-    let mut out: Vec<String> = vec![border('┌', '┬', '┐')];
-    let mut first_rendered = true;
+    let mut out: Vec<Line> = vec![border('┌', '┬', '┐')];
+    let mut drawn = 0;
     for (i, row) in rows.iter().enumerate() {
         if seps.get(i).copied().unwrap_or(false) {
             continue; // markdown |---| row; the rules are drawn between rows instead
         }
-        if !first_rendered {
+        if drawn > 0 {
             out.push(border('├', '┼', '┤'));
         }
-        first_rendered = false;
 
         // Per-column visual lines: each <br> segment styled then wrapped at the
         // pinned column width (lipgloss wrapped the padded cell the same way).
-        let cells: Vec<Vec<String>> = (0..max_cols)
+        let cells: Vec<Vec<Line>> = (0..max_cols)
             .map(|j| {
                 let raw = row.get(j).map_or("", String::as_str);
                 cell_lines(raw, header_row == Some(i), col_widths[j], color)
@@ -252,20 +255,46 @@ pub(crate) fn render_table(
         let height = cells.iter().map(Vec::len).max().unwrap_or(1).max(1);
         for k in 0..height {
             let mut line = bar.clone();
+            let mut spans = Vec::new();
+            let mut col = 1;
             for (j, cell) in cells.iter().enumerate() {
-                let content = cell.get(k).map_or("", String::as_str);
+                let piece = cell.get(k);
+                let content = piece.map_or("", |p| p.text.as_str());
                 let pad = col_widths[j].saturating_sub(ansi_width(content));
+                if let Some(p) = piece {
+                    spans.push(Cell {
+                        from: col + 1,
+                        to: col + 1 + col_widths[j],
+                        pad,
+                        row: drawn,
+                        col: j,
+                        join: p.copy.join,
+                    });
+                }
+                col += col_widths[j] + 3;
                 line.push(' ');
                 line.push_str(content);
                 line.push_str(&" ".repeat(pad));
                 line.push(' ');
                 line.push_str(&bar);
             }
-            out.push(line);
+            out.push(table_line(line, spans));
         }
+        drawn += 1;
     }
     out.push(border('└', '┴', '┘'));
-    out.join("\n")
+    out
+}
+
+/// A table's line: `text`, the cells it shows.
+fn table_line(text: String, cells: Vec<Cell>) -> Line {
+    Line {
+        text,
+        copy: CopyMap {
+            cells: Some(cells),
+            ..CopyMap::default()
+        },
+    }
 }
 
 /// Natural column widths (over EVERY source row, separators included — Go measures all
@@ -336,8 +365,9 @@ fn column_widths(rows: &[Vec<String>], max_cols: usize, width: usize) -> Vec<usi
 /// One cell's visual lines: each `<br>` segment rendered (header: markers stripped +
 /// bold per segment so the bold never spans a newline and bleeds into the borders —
 /// Go headerCell; data: inline markdown per segment — Go styledCell), then word-wrapped
-/// at the pinned column width.
-fn cell_lines(raw: &str, header: bool, col_width: usize, color: bool) -> Vec<String> {
+/// at the pinned column width — each segment's first line a `Start` (a new `<br>` line of the
+/// cell), its wraps joined as [`word_wrap_ansi`] says.
+fn cell_lines(raw: &str, header: bool, col_width: usize, color: bool) -> Vec<Line> {
     let bold = Style::default().bold();
     let mut out = Vec::new();
     for seg in split_br(raw) {
@@ -424,11 +454,15 @@ fn tokenize(s: &str) -> Vec<Tok> {
 /// row's head and an open row is closed with a reset — a padded table cell or barred
 /// quote row must never bleed styling into the frame drawn around it.
 ///
+/// Each row says how it joins the one before (copy-joins): the first `Start`, a break at a word
+/// boundary that ate its spaces `Space`, a break inside a word `Glue`.
+///
 /// The exact wrap points inside squeezed cells are not pinned by any Go test except
 /// total line width (markdown spec §open-questions) — width-only assertions apply.
-pub(crate) fn word_wrap_ansi(s: &str, width: usize) -> Vec<String> {
+pub(crate) fn word_wrap_ansi(s: &str, width: usize) -> Vec<Line> {
     let width = width.max(1);
-    let mut rows: Vec<String> = Vec::new();
+    let mut rows: Vec<(String, Join)> = Vec::new();
+    let mut join = Join::Start;
     let mut line = String::new();
     let mut line_w = 0usize;
     let mut pend = String::new();
@@ -452,7 +486,8 @@ pub(crate) fn word_wrap_ansi(s: &str, width: usize) -> Vec<String> {
             line_w += tok.width;
         } else if tok.width <= width {
             // Break at the word boundary; the pending spaces are consumed by it.
-            rows.push(std::mem::take(&mut line));
+            rows.push((std::mem::take(&mut line), join));
+            join = if pend_w > 0 { Join::Space } else { Join::Glue };
             pend.clear();
             pend_w = 0;
             for (p, _) in &tok.pieces {
@@ -460,10 +495,14 @@ pub(crate) fn word_wrap_ansi(s: &str, width: usize) -> Vec<String> {
             }
             line_w = tok.width;
         } else {
-            // A word longer than the width hard-breaks cluster by cluster.
+            // A word longer than the width hard-breaks cluster by cluster. Spaces that do not
+            // fit before it are eaten by its first break.
+            let mut next = Join::Glue;
             if line_w + pend_w <= width {
                 line.push_str(&pend);
                 line_w += pend_w;
+            } else if pend_w > 0 {
+                next = Join::Space;
             }
             pend.clear();
             pend_w = 0;
@@ -473,17 +512,24 @@ pub(crate) fn word_wrap_ansi(s: &str, width: usize) -> Vec<String> {
                     continue;
                 }
                 if line_w + w > width {
-                    rows.push(std::mem::take(&mut line));
+                    rows.push((std::mem::take(&mut line), join));
+                    join = next;
                     line_w = 0;
                 }
                 line.push_str(p);
                 line_w += w;
+                next = Join::Glue;
             }
         }
     }
     line.push_str(&pend); // trailing spaces at end of input survive
-    rows.push(line);
-    resew_sgr(rows)
+    rows.push((line, join));
+    let (texts, joins): (Vec<String>, Vec<Join>) = rows.into_iter().unzip();
+    resew_sgr(texts)
+        .into_iter()
+        .zip(joins)
+        .map(|(text, join)| Line::joined(text, join, 0))
+        .collect()
 }
 
 /// Re-emits the SGR state carried into each continuation row and closes any state a
@@ -508,7 +554,22 @@ fn resew_sgr(mut rows: Vec<String>) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{column_widths, is_table_separator, parse_table_cells, split_br, word_wrap_ansi};
+    use super::{column_widths, is_table_separator, parse_table_cells, split_br};
+    use crate::text::line::Join::{self, Glue, Space, Start};
+    use crate::text::line::texts;
+
+    /// The wrap's rows as text.
+    fn word_wrap_ansi(s: &str, width: usize) -> Vec<String> {
+        texts(super::word_wrap_ansi(s, width))
+    }
+
+    /// The wrap's joins.
+    fn joins(s: &str, width: usize) -> Vec<Join> {
+        super::word_wrap_ansi(s, width)
+            .into_iter()
+            .map(|l| l.copy.join)
+            .collect()
+    }
 
     fn cells(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| (*s).to_owned()).collect()
@@ -544,6 +605,21 @@ mod tests {
         assert_eq!(word_wrap_ansi("aa bb cc", 4), ["aa", "bb", "cc"]);
         assert_eq!(word_wrap_ansi("short", 10), ["short"]);
         assert_eq!(word_wrap_ansi("", 10), [""]);
+    }
+
+    /// A break at a blank ate the blank: `Space`; a break inside a word, or in CJK: `Glue`; spaces
+    /// that do not fit before an overlong word are eaten by its first break: `Space`.
+    #[test]
+    fn word_wrap_says_how_each_row_joins() {
+        assert_eq!(joins("aa bb cc", 5), [Start, Space]);
+        assert_eq!(joins("aa   bb", 3), [Start, Space]);
+        assert_eq!(joins("abcdefgh", 3), [Start, Glue, Glue]);
+        assert_eq!(joins("中文条目", 3), [Start, Glue, Glue, Glue]);
+        assert_eq!(joins("abc defgh", 3), [Start, Space, Glue]);
+        assert_eq!(word_wrap_ansi("abc defgh", 3), ["abc", "def", "gh"]);
+        // The blank fits before the overlong word: it stays on the row, the word glues on.
+        assert_eq!(word_wrap_ansi("a cdefgh", 3), ["a c", "def", "gh"]);
+        assert_eq!(joins("a cdefgh", 3), [Start, Glue, Glue]);
     }
 
     #[test]

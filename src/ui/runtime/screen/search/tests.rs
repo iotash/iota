@@ -419,9 +419,13 @@ fn a_write_out_during_a_search_writes_plain_rows_and_the_search_survives() {
 struct Counted(std::sync::Arc<std::sync::atomic::AtomicUsize>, usize);
 
 impl crate::ui::block::Layout for Counted {
-    fn lines(&self, width: usize) -> Vec<String> {
+    fn lines(&self, width: usize) -> Vec<crate::text::line::Line> {
         self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        vec![format!("block {} needle {}", self.1, "x".repeat(width / 2))]
+        vec![crate::text::line::Line::new(format!(
+            "block {} needle {}",
+            self.1,
+            "x".repeat(width / 2)
+        ))]
     }
 }
 

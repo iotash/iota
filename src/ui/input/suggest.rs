@@ -229,7 +229,7 @@ fn item_text(label: &str, desc: &str, selected: bool, col: usize, width: usize) 
     }
     let at = LABEL_INDENT + col + GAP;
     let measure = width.saturating_sub(at).clamp(2, DESC_MEASURE);
-    let mut lines = word_wrap_ansi(&desc, measure);
+    let mut lines = crate::text::line::texts(word_wrap_ansi(&desc, measure));
     if lines.len() > DESC_LINES {
         lines.truncate(DESC_LINES);
         if let Some(last) = lines.last_mut() {

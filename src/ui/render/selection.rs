@@ -10,15 +10,22 @@
 //!   and take the `theme::SELECTION_BG` background, their reverse dropped (a user block's cells
 //!   read as the fill too); under `NO_COLOR` reverse video instead. The rows themselves are
 //!   never touched, so a write-out (`Ctrl+O`, the exit) never carries a selection's styling.
-//! - **Copied** as plain text ([`text`]): SGR stripped, the segments the SCREEN wrapped a line into
-//!   joined back into that line, every other line — between blocks, and the lines a laid-out block
-//!   is made of (a table's, a code block's) — separated by `\n`, trailing blanks trimmed.
+//! - **Copied** as TEXT, not as the picture of the screen ([`text`]; copy-joins, owner 2026-12-06):
+//!   SGR stripped; a line the screen or a layout wrapped joined back into one — with one space
+//!   where the wrap ate one, verbatim where it broke a word ([`Join`]); the decoration a layout
+//!   draws around its text — a quote's bar, the user block's bar and gutter, a list's hanging
+//!   indent, a padded row's padding — left out ([`CopyMap`]'s `skip` and `pad`); a table given
+//!   back as a GFM pipe table of the cells touched, or one cell's text alone when only one is
+//!   ([`Copy::table`]). Every other line — between blocks, and a block's own lines — separated by
+//!   `\n`, trailing blanks trimmed.
 //! - **A word** ([`word_bytes`], [`word_at`] its columns) is a run of letters, digits and the punctuation of paths, URLs and
 //!   identifiers (`_-./~+:@\`), the way terminals double-click; a trailing `.`, `,` or `:` is a
 //!   sentence's, not the word's.
 
 use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
 
+use crate::text::line::{CopyMap, Join, Line};
 use crate::text::width::{graphemes, str_width};
 
 /// One display cell of the conversation buffer.
@@ -85,45 +92,156 @@ impl Selection {
 }
 
 /// The text a selection copies. `lines_of(block)` is the plain (SGR-stripped) display lines of a
-/// block at the width the selection was made at, each with whether it continues the line before
-/// (a segment of the screen's wrap), `None` once the block is gone.
-pub(crate) fn text(
-    sel: &Selection,
-    mut lines_of: impl FnMut(u64) -> Option<Vec<(String, bool)>>,
-) -> String {
+/// block at the width the selection was made at, each with what a copy reads off it, `None` once
+/// the block is gone. Each block starts a line of its own; a run of a table's lines copies as the
+/// table ([`Copy::table`]), every other line as [`Copy::line`] says.
+pub(crate) fn text(sel: &Selection, mut lines_of: impl FnMut(u64) -> Option<Vec<Line>>) -> String {
     let (start, end) = sel.ordered();
-    let mut out: Vec<String> = Vec::new();
+    let mut out = Copy::default();
     for row in start.row..=end.row {
         let Some(lines) = lines_of(row) else { continue };
-        let mut open = false;
-        for (i, (line, joins)) in lines.iter().enumerate() {
-            let Some((from, to)) = sel.span(row, i, str_width(line)) else {
+        out.open = false;
+        let mut i = 0;
+        while i < lines.len() {
+            if lines[i].copy.cells.is_some() {
+                let j = (i..lines.len())
+                    .find(|&k| lines[k].copy.cells.is_none())
+                    .unwrap_or(lines.len());
+                out.table(sel, row, i, &lines[i..j]);
+                i = j;
                 continue;
-            };
-            if !(open && *joins) {
-                out.push(String::new());
-                open = true;
             }
-            if let Some(last) = out.last_mut() {
-                last.push_str(&slice_cols(line, from, to));
+            if let Some((from, to)) = sel.span(row, i, str_width(&lines[i].text)) {
+                out.line(&lines[i], from, to);
             }
+            i += 1;
         }
     }
-    let out: Vec<&str> = out.iter().map(|l| l.trim_end()).collect();
+    let out: Vec<&str> = out.lines.iter().map(|l| l.trim_end()).collect();
     out.join("\n")
 }
 
+/// A copy being built: its lines, and whether the last one may still be joined onto.
+#[derive(Default)]
+struct Copy {
+    lines: Vec<String>,
+    open: bool,
+}
+
+impl Copy {
+    /// Display columns `[from, to)` of `line`, less its decoration (`skip` at the start, `pad` at
+    /// the end): a `Start` (or the first line taken) opens a line of the copy; a `Space` joins the
+    /// last one with exactly one space, its own leading blanks (a hanging indent) dropped and the
+    /// last one's trailing blanks (a padded row's) trimmed; a `Glue` is appended verbatim.
+    fn line(&mut self, line: &Line, from: usize, to: usize) {
+        let CopyMap {
+            join, skip, pad, ..
+        } = line.copy;
+        let end = str_width(&line.text).saturating_sub(pad);
+        let piece = slice_cols(&line.text, from.max(skip), to.min(end));
+        let last = match self.lines.last_mut() {
+            Some(last) if self.open && join != Join::Start => last,
+            _ => {
+                let piece = if join == Join::Space {
+                    piece.trim_start()
+                } else {
+                    &piece
+                };
+                self.lines.push(piece.to_owned());
+                self.open = true;
+                return;
+            }
+        };
+        if join == Join::Space {
+            let piece = piece.trim_start();
+            if piece.is_empty() {
+                return;
+            }
+            last.truncate(last.trim_end().len());
+            if !last.is_empty() {
+                last.push(' ');
+            }
+            last.push_str(piece);
+        } else {
+            last.push_str(&piece);
+        }
+    }
+
+    /// The lines `lines` of a table — display lines `first..` of block `row` — as the selection
+    /// touches them: the selected text of every cell it reaches, each cell's pieces joined as the
+    /// cell's wrap says and its `<br>` lines kept apart. One cell: its text alone, a line of the
+    /// copy per `<br>` line. More: a GFM pipe table — the header row first (its cells empty where
+    /// the selection did not reach them), the `|---|` rule, then the other rows touched, every
+    /// column on each row, the cells not reached empty, a `|` in a cell written `\|` and its
+    /// `<br>` lines rejoined with `<br>` — so the copy always parses as a table (Codex CLI's rule,
+    /// `copy-table-research.md`). Borders are never copied.
+    fn table(&mut self, sel: &Selection, row: u64, first: usize, lines: &[Line]) {
+        let mut cells: BTreeMap<(usize, usize), Vec<String>> = BTreeMap::new();
+        let mut cols = 0;
+        for (k, line) in lines.iter().enumerate() {
+            let spans = line.copy.cells.as_deref().unwrap_or_default();
+            cols = spans.iter().map(|c| c.col + 1).fold(cols, usize::max);
+            let Some((from, to)) = sel.span(row, first + k, str_width(&line.text)) else {
+                continue;
+            };
+            for c in spans.iter().filter(|c| from < c.to && c.from < to) {
+                let piece = slice_cols(&line.text, from.max(c.from), to.min(c.to - c.pad));
+                let segs = cells.entry((c.row, c.col)).or_default();
+                match (segs.last_mut(), c.join) {
+                    (Some(seg), Join::Space) => {
+                        let piece = piece.trim();
+                        if !piece.is_empty() {
+                            seg.truncate(seg.trim_end().len());
+                            if !seg.is_empty() {
+                                seg.push(' ');
+                            }
+                            seg.push_str(piece);
+                        }
+                    }
+                    (Some(seg), Join::Glue) => seg.push_str(&piece),
+                    _ => segs.push(piece),
+                }
+            }
+        }
+        self.open = false;
+        if cells.len() <= 1 {
+            for segs in cells.into_values() {
+                self.lines.extend(segs.iter().map(|s| s.trim().to_owned()));
+            }
+            return;
+        }
+        let cell = |r: usize, c: usize| {
+            cells.get(&(r, c)).map_or_else(String::new, |segs| {
+                segs.iter()
+                    .map(|s| s.trim().replace('|', "\\|"))
+                    .collect::<Vec<_>>()
+                    .join("<br>")
+            })
+        };
+        let row_of = |r: usize| {
+            let cells: Vec<String> = (0..cols).map(|c| cell(r, c)).collect();
+            format!("| {} |", cells.join(" | "))
+        };
+        self.lines.push(row_of(0));
+        self.lines
+            .push(format!("|{}|", vec!["---"; cols].join("|")));
+        let rows: BTreeSet<usize> = cells.keys().map(|&(r, _)| r).filter(|&r| r > 0).collect();
+        self.lines.extend(rows.into_iter().map(row_of));
+    }
+}
+
 /// The display lines `[first, last]` of the one line that display line `at` belongs to: back to
-/// where it starts, on through its continuations (what a triple-click selects); `(0, 0)` for no
-/// lines at all.
-pub(crate) fn line_around(lines: &[(String, bool)], at: usize) -> (usize, usize) {
+/// where it starts, on through the lines that join it (what a triple-click selects); `(0, 0)` for
+/// no lines at all.
+pub(crate) fn line_around(lines: &[Line], at: usize) -> (usize, usize) {
     if lines.is_empty() {
         return (0, 0);
     }
+    let joins = |i: usize| lines[i].copy.join != Join::Start;
     let at = at.min(lines.len().saturating_sub(1));
-    let first = (0..=at).rev().find(|&i| !lines[i].1).unwrap_or(0);
+    let first = (0..=at).rev().find(|&i| !joins(i)).unwrap_or(0);
     let last = (at + 1..lines.len())
-        .take_while(|&i| lines[i].1)
+        .take_while(|&i| joins(i))
         .last()
         .unwrap_or(at);
     (first, last)
@@ -248,6 +366,17 @@ mod tests {
         assert_eq!(back.span(0, 0, 10), None);
     }
 
+    /// `text` and `join` with `skip` columns of decoration.
+    fn ln(text: &str, join: Join, skip: usize) -> Line {
+        Line::joined(text, join, skip)
+    }
+
+    /// One block's lines, the copy of a selection from `(line, col)` to `(line, col)` over them.
+    fn copy(block: &[Line], a: (usize, usize), b: (usize, usize)) -> String {
+        let lines_of = |r: u64| (r == 0).then(|| block.to_vec());
+        text(&sel(pt(0, a.0, a.1), pt(0, b.0, b.1)), lines_of)
+    }
+
     /// The payload: plain text, each row's wrap joined back into its line, rows on their own lines,
     /// the ends cut at their columns, trailing blanks trimmed.
     #[test]
@@ -258,13 +387,13 @@ mod tests {
             vec![String::new()],
             vec!["gamma delta".to_owned()],
         ];
-        // Every row here is one line the screen wrapped: its later segments continue it.
+        // Every row here is one line the screen wrapped: its later segments glue on.
         let lines_of = |r: u64| {
             let segs = rows.get(usize::try_from(r).ok()?)?;
             Some(
                 segs.iter()
                     .enumerate()
-                    .map(|(i, l)| (l.clone(), i > 0))
+                    .map(|(i, l)| ln(l, if i > 0 { Join::Glue } else { Join::Start }, 0))
                     .collect(),
             )
         };
@@ -282,6 +411,126 @@ mod tests {
         // A row gone (dropped by the cap) is skipped, the rest kept.
         let s = sel(pt(3, 0, 0), pt(5, 0, 3));
         assert_eq!(text(&s, lines_of), "gamma delta");
+    }
+
+    /// A `Space` join puts back exactly the one space the wrap ate — however many blanks pad the
+    /// row before it or indent the row after it.
+    #[test]
+    fn a_space_join_inserts_exactly_one_space() {
+        let block = [
+            ln("a soft wrapped   ", Join::Start, 0),
+            ln("   line", Join::Space, 0),
+        ];
+        assert_eq!(copy(&block, (0, 0), (1, 9)), "a soft wrapped line");
+    }
+
+    /// A `Glue` join appends the next row verbatim: a word the wrap cut is whole again, and a
+    /// blank the hard wrap kept at either side of the break is kept once.
+    #[test]
+    fn a_glue_join_appends_verbatim() {
+        let block = [
+            ln("supercalifrag", Join::Start, 0),
+            ln("ilistic and ", Join::Glue, 0),
+            ln(" more", Join::Glue, 0),
+        ];
+        assert_eq!(
+            copy(&block, (0, 0), (2, 9)),
+            "supercalifragilistic and  more"
+        );
+    }
+
+    /// A list item the layout wrapped copies as one line: the bullet stays, the continuation's
+    /// hanging indent goes.
+    #[test]
+    fn a_list_continuations_indent_is_not_copied() {
+        let block = [
+            ln("• a very long item that", Join::Start, 0),
+            ln("  continues here", Join::Space, 2),
+            ln("• next", Join::Start, 0),
+        ];
+        assert_eq!(
+            copy(&block, (0, 0), (2, 9)),
+            "• a very long item that continues here\n• next"
+        );
+        // A selection starting on the continuation drops its indent too.
+        assert_eq!(copy(&block, (1, 0), (1, 20)), "continues here");
+    }
+
+    /// The user block: its bar and gutter (columns 0 and 1) and its padding are never copied —
+    /// a selection starting inside the bar still copies the text — and a row its wrap cut glues
+    /// on; the tab row keeps its text without its two leading columns.
+    #[test]
+    fn the_user_blocks_bar_and_gutter_are_not_copied() {
+        let mut tab = ln("  hc from:worker ", Join::Start, 2);
+        tab.copy.pad = 0;
+        let mut one = ln("▌ first line wra", Join::Start, 2);
+        one.copy.pad = 0;
+        let mut two = ln("▌ pped           ", Join::Glue, 2);
+        two.copy.pad = 11;
+        let mut three = ln("▌ 中文           ", Join::Start, 2);
+        three.copy.pad = 11;
+        let block = [tab, one, two, three];
+        assert_eq!(
+            copy(&block, (0, 0), (3, 20)),
+            "hc from:worker\nfirst line wrapped\n中文"
+        );
+        assert_eq!(copy(&block, (1, 0), (1, 6)), "first");
+        // A wide glyph the wrap pushed to the next row left a padded gap: the padding is not text.
+        let mut gap = ln("▌ ab中 ", Join::Start, 2);
+        gap.copy.pad = 1;
+        let next = ln("▌ 文cd", Join::Glue, 2);
+        assert_eq!(copy(&[gap, next], (0, 0), (1, 9)), "ab中文cd");
+    }
+
+    /// A quote's bar and its padding column are not copied, a nested quote's two bars neither, and
+    /// the quote's wrapped paragraph is one line again.
+    #[test]
+    fn a_quotes_bars_are_not_copied() {
+        let mut one = ln("│ quoted text that   ", Join::Start, 2);
+        one.copy.pad = 3;
+        let mut two = ln("│ wraps              ", Join::Space, 2);
+        two.copy.pad = 14;
+        let mut nested = ln("│ │ inner            ", Join::Start, 4);
+        nested.copy.pad = 12;
+        let block = [one, two, nested];
+        assert_eq!(
+            copy(&block, (0, 0), (2, 20)),
+            "quoted text that wraps\ninner"
+        );
+    }
+
+    /// A code line the SCREEN hard-wrapped (spaces at the break and all) rejoins byte for byte;
+    /// a code line's own indentation is its text and stays.
+    #[test]
+    fn a_code_line_the_screen_wrapped_rejoins_byte_for_byte() {
+        let code = "    let x = call(a,  b);";
+        let mut block = vec![ln("  fn f() {", Join::Start, 0)];
+        block.extend(crate::text::line::screen_wrap(
+            Line::new(format!("  {code}")),
+            9,
+        ));
+        block.push(ln("  }", Join::Start, 0));
+        assert!(block.len() > 4, "{block:?}");
+        let last = block.len() - 1;
+        assert_eq!(
+            copy(&block, (0, 0), (last, 9)),
+            format!("  fn f() {{\n  {code}\n  }}")
+        );
+    }
+
+    /// A selection that ends inside a continuation keeps the columns it covers there.
+    #[test]
+    fn a_selection_ending_inside_a_continuation_keeps_its_columns() {
+        let block = [
+            ln("• a very long item that", Join::Start, 0),
+            ln("  continues here", Join::Space, 2),
+        ];
+        assert_eq!(
+            copy(&block, (0, 2), (1, 10)),
+            "a very long item that continues"
+        );
+        let glued = [ln("abcdef", Join::Start, 0), ln("ghij", Join::Glue, 0)];
+        assert_eq!(copy(&glued, (0, 3), (1, 1)), "defgh");
     }
 
     /// Display columns, not bytes: a CJK glyph is two columns and is taken whole.
@@ -311,25 +560,169 @@ mod tests {
         assert_eq!(word_at("中文 x", 3), Some((0, 3)), "a CJK run is one word");
     }
 
-    /// A laid-out block is many lines (S7a review B1): its own lines copy apart, and only what the
-    /// screen wrapped inside one of them joins back; a triple-click takes the line it lands on.
+    /// A laid-out block is many lines (S7a review B1): its own lines copy apart, and only the lines
+    /// that join one join it; a triple-click takes the line it lands on with them.
     #[test]
-    fn a_laid_out_blocks_lines_copy_apart_and_only_screen_wraps_join() {
+    fn a_laid_out_blocks_lines_copy_apart_and_only_joined_lines_join() {
         let block = vec![
-            ("  fn main() {".to_owned(), false),
-            ("      a_call_the_screen".to_owned(), false),
-            ("_wrapped();".to_owned(), true),
-            ("  }".to_owned(), false),
+            ln("  fn main() {", Join::Start, 0),
+            ln("      a_call_the_screen", Join::Start, 0),
+            ln("_wrapped();", Join::Glue, 0),
+            ln("  }", Join::Start, 0),
         ];
-        let lines_of = |r: u64| (r == 0).then(|| block.clone());
-        let s = sel(pt(0, 0, 0), pt(0, 3, 9));
         assert_eq!(
-            text(&s, lines_of),
+            copy(&block, (0, 0), (3, 9)),
             "  fn main() {\n      a_call_the_screen_wrapped();\n  }"
         );
         assert_eq!(super::line_around(&block, 2), (1, 2));
         assert_eq!(super::line_around(&block, 1), (1, 2));
         assert_eq!(super::line_around(&block, 3), (3, 3));
+    }
+
+    /// A markdown reply as the conversation holds it: a row per text line, a block per closed
+    /// block, each block's display lines at `width` with every escape stripped (`plain_lines`).
+    fn reply(md: &str, width: usize) -> Vec<Vec<Line>> {
+        use std::sync::{Arc, Mutex};
+
+        use crate::markdown::{CodeTheme, Fragment, RenderOptions, Sink, Writer};
+        use crate::text::ansi::strip_ansi;
+        use crate::ui::block::Block;
+
+        struct Blocks(Arc<Mutex<Vec<Block>>>);
+        impl Sink for Blocks {
+            fn write(&mut self, rendered: &str) {
+                let rows = rendered.strip_suffix('\n').unwrap_or(rendered);
+                crate::sync::lock(&self.0).extend(rows.split('\n').map(Block::from));
+            }
+            fn write_block(&mut self, block: Fragment) {
+                crate::sync::lock(&self.0).push(Block::laid(block));
+            }
+            fn width(&self) -> usize {
+                0
+            }
+        }
+        let blocks = Arc::new(Mutex::new(Vec::new()));
+        let opts = RenderOptions {
+            color: true,
+            code_theme: CodeTheme::Monokai,
+        };
+        let mut w = Writer::new(Box::new(Blocks(Arc::clone(&blocks))), opts);
+        w.write(md.as_bytes());
+        w.flush();
+        drop(w);
+        let blocks = std::mem::take(&mut *crate::sync::lock(&blocks));
+        blocks
+            .iter()
+            .map(|b| {
+                b.display(width)
+                    .into_iter()
+                    .map(|l| Line {
+                        text: strip_ansi(&l.text),
+                        copy: l.copy,
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The copy of `blocks` from block `a`'s `(line, col)` to block `b`'s.
+    fn copy_of(blocks: &[Vec<Line>], a: (u64, usize, usize), b: (u64, usize, usize)) -> String {
+        let lines_of = |r: u64| blocks.get(usize::try_from(r).ok()?).cloned();
+        text(&sel(pt(a.0, a.1, a.2), pt(b.0, b.1, b.2)), lines_of)
+    }
+
+    /// The whole of block `n` at `width`.
+    fn whole(blocks: &[Vec<Line>], n: u64, width: usize) -> String {
+        let last = blocks[usize::try_from(n).unwrap()].len() - 1;
+        copy_of(blocks, (n, 0, 0), (n, last, width))
+    }
+
+    /// The display line of block `n` whose text contains `needle`, and the column it starts at.
+    fn find(blocks: &[Vec<Line>], n: u64, needle: &str) -> (usize, usize) {
+        let lines = &blocks[usize::try_from(n).unwrap()];
+        let i = lines.iter().position(|l| l.text.contains(needle)).unwrap();
+        let byte = lines[i].text.find(needle).unwrap();
+        (i, str_width(&lines[i].text[..byte]))
+    }
+
+    const TABLE: &str = "| name | what it does |\n|---|---|\n| region | stages the rows a preview replaces |\n| conversation | holds every committed block |\n";
+
+    /// The whole table copies as a GFM pipe table, its header and rule first — and the same at
+    /// 80 columns and at 40, where its long cells wrap.
+    #[test]
+    fn a_whole_table_copies_as_a_pipe_table_at_any_width() {
+        let want = "| name | what it does |\n|---|---|\n| region | stages the rows a preview replaces |\n| conversation | holds every committed block |";
+        for width in [80, 40, 24] {
+            let blocks = reply(TABLE, width);
+            assert_eq!(blocks.len(), 1, "{width}");
+            assert_eq!(whole(&blocks, 0, width), want, "{width}");
+        }
+        assert!(
+            reply(TABLE, 24)[0].len() > reply(TABLE, 80)[0].len(),
+            "the cells wrap at 24"
+        );
+    }
+
+    /// Some rows: the header first though it was not selected (its cells empty), the rule, then
+    /// the rows touched with every column, the cells the selection did not reach empty.
+    #[test]
+    fn some_rows_copy_under_an_empty_header() {
+        let blocks = reply(TABLE, 80);
+        let (a, ac) = find(&blocks, 0, "region");
+        let (b, bc) = find(&blocks, 0, "holds");
+        assert_eq!(
+            copy_of(&blocks, (0, a, ac), (0, b, bc + 4)),
+            "|  |  |\n|---|---|\n| region | stages the rows a preview replaces |\n| conversation | holds |"
+        );
+    }
+
+    /// A selection inside one cell copies that cell's text alone — no pipes; a wrapped cell's
+    /// rows joined back, at any width.
+    #[test]
+    fn one_cell_copies_its_text_alone() {
+        for width in [80, 30] {
+            let blocks = reply(TABLE, width);
+            let (a, ac) = find(&blocks, 0, "stages");
+            let (b, bc) = find(&blocks, 0, "replaces");
+            assert_eq!(
+                copy_of(&blocks, (0, a, ac), (0, b, bc + 7)),
+                "stages the rows a preview replaces",
+                "{width}"
+            );
+            assert_eq!(copy_of(&blocks, (0, a, ac + 1), (0, a, ac + 3)), "tag");
+        }
+    }
+
+    /// A wrapped cell, a `<br>` cell and a cell holding `|`: the wrap joined with a space, the
+    /// `<br>` lines rejoined with `<br>`, the pipe written `\|` — and the one cell alone keeps
+    /// its `<br>` lines apart and its pipe bare.
+    #[test]
+    fn wrapped_br_and_pipe_cells_copy_as_markdown() {
+        let md = "| k | v |\n|---|---|\n| wrap | a cell long enough to wrap |\n| br | one<br>two |\n| pipe | x \\| y |\n";
+        let want = "| k | v |\n|---|---|\n| wrap | a cell long enough to wrap |\n| br | one<br>two |\n| pipe | x \\| y |";
+        for width in [80, 20] {
+            let blocks = reply(md, width);
+            assert_eq!(whole(&blocks, 0, width), want, "{width}");
+        }
+        let blocks = reply(md, 80);
+        let (a, ac) = find(&blocks, 0, "one");
+        let (b, bc) = find(&blocks, 0, "two");
+        assert_eq!(copy_of(&blocks, (0, a, ac), (0, b, bc + 2)), "one\ntwo");
+        let (p, pc) = find(&blocks, 0, "x | y");
+        assert_eq!(copy_of(&blocks, (0, p, pc), (0, p, pc + 4)), "x | y");
+    }
+
+    /// Prose → table → prose: the prose lines as they are, the table as a table, one `\n`
+    /// between blocks; the table's borders nowhere.
+    #[test]
+    fn a_selection_through_a_table_copies_prose_then_table_then_prose() {
+        let md = format!("before the table\n\n{TABLE}\nafter the table\n");
+        let blocks = reply(&md, 80);
+        let n = u64::try_from(blocks.len() - 1).unwrap();
+        assert_eq!(
+            copy_of(&blocks, (0, 0, 7), (n, 0, 4)),
+            "the table\n\n| name | what it does |\n|---|---|\n| region | stages the rows a preview replaces |\n| conversation | holds every committed block |\n\nafter"
+        );
     }
 
     /// No lines at all: the first line, never an index past the end.

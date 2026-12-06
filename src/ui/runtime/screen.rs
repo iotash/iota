@@ -365,7 +365,7 @@ impl<W: Write> Screen<W> {
                     2 => self
                         .conv
                         .plain_lines(n, width)
-                        .and_then(|l| selection::word_at(&l.get(line)?.0, col))
+                        .and_then(|l| selection::word_at(&l.get(line)?.text, col))
                         .map(|(a, b)| Selection {
                             anchor: at(a),
                             head: at(b),

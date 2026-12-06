@@ -3,6 +3,7 @@
 //! `ui` and `repl` (`TUI_CONTRACTS` §3).
 
 pub mod ansi;
+pub mod line;
 pub mod width;
 pub mod xml;
 

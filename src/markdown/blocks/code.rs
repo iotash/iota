@@ -11,6 +11,7 @@ use crate::markdown::RenderOptions;
 use crate::markdown::fragment::{Fragment, Source};
 use crate::markdown::highlight::LineHighlighter;
 use crate::text::ansi::{ansi_width, wrap_ansi};
+use crate::text::line::{Join, Line};
 
 /// A fenced code block (markdown.go:219-249): the raw lines up to the closing fence, and — when
 /// the block is colored and its language known — those lines highlighted as they arrived, so the
@@ -74,25 +75,28 @@ impl CodeBlock {
 pub(crate) const CODE_INDENT: &str = "  ";
 
 /// indentCode twin (markdown.go:1536-1543), laid out at `width`: strip one trailing newline,
-/// prefix EVERY line (blank included) with the 2-space indent, rejoin + `"\n"`. Highlighted
+/// prefix EVERY line (blank included) with the 2-space indent. Highlighted
 /// output resets per token, so the plain indent never inherits a color. A line wider than
 /// `width` wraps under the same indent — the gutter holds on every row — with its SGR carried
 /// across the break (`wrap_ansi`).
-pub(crate) fn indent_code(code: &str, width: usize) -> String {
+///
+/// For a copy (copy-joins) a line's indent is its own and copies; a wrapped row's is decoration,
+/// and the row glues onto the one before (a hard wrap keeps every byte).
+pub(crate) fn indent_code(code: &str, width: usize) -> Vec<Line> {
     let s = code.strip_suffix('\n').unwrap_or(code);
     let room = width.saturating_sub(CODE_INDENT.len()).max(1);
-    let mut out = String::with_capacity(s.len() + 8);
+    let mut out = Vec::new();
     for line in s.split('\n') {
         if ansi_width(line) > room {
-            for piece in wrap_ansi(line, room) {
-                out.push_str(CODE_INDENT);
-                out.push_str(&piece);
-                out.push('\n');
+            for (i, piece) in wrap_ansi(line, room).into_iter().enumerate() {
+                out.push(if i == 0 {
+                    Line::new(piece).behind(CODE_INDENT, CODE_INDENT.len(), false)
+                } else {
+                    Line::joined(piece, Join::Glue, 0).behind(CODE_INDENT, CODE_INDENT.len(), true)
+                });
             }
         } else {
-            out.push_str(CODE_INDENT);
-            out.push_str(line);
-            out.push('\n');
+            out.push(Line::new(line).behind(CODE_INDENT, CODE_INDENT.len(), false));
         }
     }
     out

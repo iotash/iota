@@ -18,6 +18,7 @@ use std::path::Path;
 
 use crate::agents::Overlay;
 use crate::config::AgentMode;
+use crate::text::line::Line;
 use crate::text::width::{str_width, truncate_middle};
 
 use crate::repl::render::styles::{cyan, dim, green, yellow};
@@ -109,7 +110,7 @@ impl Layout for Banner {
     /// alone.
     ///
     /// `0` (unknown) is read as wide, and nothing is cut.
-    fn lines(&self, width: usize) -> Vec<String> {
+    fn lines(&self, width: usize) -> Vec<Line> {
         let mark = Row {
             text: format!("{}{MARK_GAP}{}", cyan(MARK), dim(VERSION)),
             cols: str_width(MARK) + str_width(MARK_GAP) + str_width(VERSION),
@@ -128,7 +129,7 @@ impl Layout for Banner {
         let dir = Row::bare(truncate_middle(&self.dir, dir_cols));
         let rows = [mark, mode, dir];
         if !framed {
-            return rows.into_iter().map(|r| r.text).collect();
+            return rows.into_iter().map(|r| Line::new(r.text)).collect();
         }
         let inner = rows.iter().map(|r| r.cols).max().unwrap_or(0);
         let edge = "─".repeat(inner + 2);
@@ -144,7 +145,7 @@ impl Layout for Banner {
             )
         }));
         out.push(dim(&format!("╰{edge}╯")));
-        out
+        out.into_iter().map(Line::new).collect()
     }
 }
 
@@ -219,7 +220,7 @@ mod tests {
 
     /// The banner of `facts` laid out at `width`.
     fn banner_lines(facts: &BannerFacts<'_>, width: u16) -> Vec<String> {
-        Banner::new(facts).lines(usize::from(width))
+        crate::text::line::texts(Banner::new(facts).lines(usize::from(width)))
     }
     use crate::text::ansi::strip_sgr;
     use crate::text::width::str_width;
@@ -582,7 +583,7 @@ mod tests {
                 &block
                     .display(w)
                     .into_iter()
-                    .map(|(l, _)| l)
+                    .map(|l| l.text)
                     .collect::<Vec<_>>(),
             )
         };

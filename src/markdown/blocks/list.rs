@@ -11,6 +11,7 @@ use crate::markdown::blocks::table::{is_table_line, word_wrap_ansi};
 use crate::markdown::fragment::{Fragment, Source};
 use crate::markdown::inline::{DIM, highlight_inline, is_list_line, split_list_marker};
 use crate::text::ansi::ansi_width;
+use crate::text::line::Line;
 use crate::text::width::str_width;
 
 /// One parsed item of a buffering list block (Go listItem). Parsed by [`ListBlock`];
@@ -189,7 +190,7 @@ const MIN_TEXT_COLS: usize = 8;
 /// spacing). Enumerator alignment across blocks is kept by padding every top-level
 /// marker to the same width first (`top_w`). Item text wraps at `width` under its hanging
 /// indent.
-pub(crate) fn render_list(items: &[ListItem], loose: bool, color: bool, width: usize) -> String {
+pub(crate) fn render_list(items: &[ListItem], loose: bool, color: bool, width: usize) -> Vec<Line> {
     let top_w = items
         .iter()
         .filter(|it| it.level == 0)
@@ -197,19 +198,20 @@ pub(crate) fn render_list(items: &[ListItem], loose: bool, color: bool, width: u
         .max()
         .unwrap_or(0);
 
-    let mut blocks: Vec<String> = Vec::new();
+    let mut rows: Vec<Line> = Vec::new();
     let mut start = 0;
     while start < items.len() {
         let mut end = start + 1;
         while end < items.len() && items[end].level > 0 {
             end += 1;
         }
-        blocks.push(build_list(&items[start..end], top_w, color, width).join("\n"));
+        if loose && start > 0 {
+            rows.push(Line::new(String::new()));
+        }
+        rows.extend(build_list(&items[start..end], top_w, color, width));
         start = end;
     }
-
-    let sep = if loose { "\n\n" } else { "\n" };
-    blocks.join(sep)
+    rows
 }
 
 /// buildList twin (markdown.go:1213-1254): one run of items whose first entry sets
@@ -221,7 +223,11 @@ pub(crate) fn render_list(items: &[ListItem], loose: bool, color: bool, width: u
 /// PaddingRight(1)). Continuation lines and sublists hang by `w + 1` columns, aligned
 /// with the item text — and so do the rows an item's text wraps onto at `width` (a sublist
 /// is laid out in the `width − (w + 1)` its parent's indent leaves it).
-fn build_list(items: &[ListItem], min_width: usize, color: bool, width: usize) -> Vec<String> {
+///
+/// For a copy (copy-joins) the hanging indent is decoration: every row after an item's first
+/// skips it, a wrapped row joining as the wrap says; a sublist's indent stays on its items' first
+/// rows (it is the nesting).
+fn build_list(items: &[ListItem], min_width: usize, color: bool, width: usize) -> Vec<Line> {
     let Some(first) = items.first() else {
         return Vec::new();
     };
@@ -235,16 +241,16 @@ fn build_list(items: &[ListItem], min_width: usize, color: bool, width: usize) -
         .max(min_width);
     let indent = " ".repeat(w + 1);
     let room = width.saturating_sub(w + 1).max(MIN_TEXT_COLS);
-    let wrap = |line: &str| -> Vec<String> {
+    let wrap = |line: &str| -> Vec<Line> {
         let styled = highlight_inline(line, color);
         if ansi_width(&styled) > room {
             word_wrap_ansi(&styled, room)
         } else {
-            vec![styled]
+            vec![Line::new(styled)]
         }
     };
 
-    let mut rows: Vec<String> = Vec::new();
+    let mut rows: Vec<Line> = Vec::new();
     let mut i = 0;
     while i < items.len() {
         if items[i].level > base {
@@ -255,10 +261,10 @@ fn build_list(items: &[ListItem], min_width: usize, color: bool, width: usize) -
                 j += 1;
             }
             for r in build_list(&items[i..j], 0, color, room) {
-                rows.push(if r.is_empty() {
+                rows.push(if r.text.is_empty() {
                     r
                 } else {
-                    format!("{indent}{r}")
+                    r.behind(&indent, w + 1, false)
                 });
             }
             i = j;
@@ -268,17 +274,18 @@ fn build_list(items: &[ListItem], min_width: usize, color: bool, width: usize) -
         let pad = " ".repeat(w.saturating_sub(str_width(&it.marker)));
         for (k, line) in it.lines.iter().enumerate() {
             if line.is_empty() && k > 0 {
-                rows.push(String::new()); // intra-item paragraph break (loose list)
+                rows.push(Line::new(String::new())); // intra-item paragraph break (loose list)
                 continue;
             }
             for (n, piece) in wrap(line).into_iter().enumerate() {
                 if k == 0 && n == 0 {
-                    rows.push(format!(
-                        "{pad}{}{piece}",
+                    rows.push(Line::new(format!(
+                        "{pad}{}{}",
                         DIM.render(&format!("{} ", it.marker), color),
-                    ));
+                        piece.text
+                    )));
                 } else {
-                    rows.push(format!("{indent}{piece}"));
+                    rows.push(piece.behind(&indent, w + 1, true));
                 }
             }
         }

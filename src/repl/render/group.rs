@@ -568,8 +568,12 @@ struct DiffListing {
 }
 
 impl Layout for DiffListing {
-    fn lines(&self, width: usize) -> Vec<String> {
-        self.rows.render(&self.title, width, self.color, self.dark)
+    fn lines(&self, width: usize) -> Vec<crate::text::line::Line> {
+        self.rows
+            .render(&self.title, width, self.color, self.dark)
+            .into_iter()
+            .map(crate::text::line::Line::new)
+            .collect()
     }
 }
 
@@ -604,7 +608,7 @@ mod tests {
             dark: true,
         };
         for w in [60, 100, 60] {
-            let rows = listing.lines(w);
+            let rows = crate::text::line::texts(listing.lines(w));
             let plain: Vec<String> = rows.iter().map(|r| strip_sgr(r)).collect();
             assert_eq!(rows.len(), 3, "{plain:#?}");
             // The gutter: two blanks, the right-aligned number, the marker.

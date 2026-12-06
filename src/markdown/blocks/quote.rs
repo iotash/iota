@@ -16,6 +16,7 @@ use crate::markdown::style::Style;
 use crate::markdown::{RenderOptions, Writer};
 use crate::sync::lock;
 use crate::text::ansi::ansi_width;
+use crate::text::line::Line;
 
 /// The terminal columns the quote frame adds around its text: the left border glyph
 /// (1) plus one column of padding (markdown.go quoteBorderCols).
@@ -64,17 +65,24 @@ impl QuoteBlock {
     }
 }
 
-/// The child sink capturing the recursive mini-document render.
+/// The child sink capturing the recursive mini-document render: its text rows as lines of their
+/// own, its blocks as the lines they lay out (their joins, decoration and cells kept for a copy).
 /// `Arc<Mutex<_>>` rather than `Rc<RefCell<_>>` only because `Sink` is `Send`
 /// (DEVIATIONS3 `[WP49]`); the child render is single-threaded and never contends.
 struct BufSink {
-    out: Arc<Mutex<String>>,
+    out: Arc<Mutex<Vec<Line>>>,
     width: usize,
 }
 
 impl Sink for BufSink {
+    /// The Writer writes whole rows, each ending in `\n`.
     fn write(&mut self, rendered: &str) {
-        lock(&self.out).push_str(rendered);
+        let rendered = rendered.strip_suffix('\n').unwrap_or(rendered);
+        lock(&self.out).extend(rendered.split('\n').map(Line::new));
+    }
+
+    fn write_block(&mut self, block: Fragment) {
+        lock(&self.out).extend(block.laid(self.width));
     }
 
     fn width(&self) -> usize {
@@ -91,11 +99,15 @@ impl Sink for BufSink {
 /// columns, so those rows never exceed the pin and pass through intact — only
 /// overlong paragraphs (which the child leaves unwrapped) soft-wrap. Rows pad to the
 /// pinned width, the lipgloss block shape.
-pub(crate) fn render_quote(body: &[String], width: usize, opts: RenderOptions) -> String {
+///
+/// For a copy (copy-joins) the bar and its padding column are decoration on every row (a nested
+/// quote's two bars four columns), the row's padding too; a paragraph's wrap joins as the wrap
+/// says.
+pub(crate) fn render_quote(body: &[String], width: usize, opts: RenderOptions) -> Vec<Line> {
     let inner = width
         .saturating_sub(QUOTE_BORDER_COLS)
         .max(QUOTE_BORDER_COLS + 1);
-    let out = Arc::new(Mutex::new(String::new()));
+    let out = Arc::new(Mutex::new(Vec::new()));
     let mut child = Writer::new(
         Box::new(BufSink {
             out: Arc::clone(&out),
@@ -107,30 +119,38 @@ pub(crate) fn render_quote(body: &[String], width: usize, opts: RenderOptions) -
     child.flush();
     drop(child);
 
-    let content = lock(&out);
-    let content = content.trim_end_matches('\n');
+    let mut content = std::mem::take(&mut *lock(&out));
+    while content.last().is_some_and(|l| l.text.is_empty()) {
+        content.pop();
+    }
+    if content.is_empty() {
+        content.push(Line::new(String::new())); // an all-blank body still renders one bar row
+    }
     let pin = width.saturating_sub(1).max(QUOTE_BORDER_COLS + 1);
     let text_w = pin - 1; // minus the left padding column: text wraps at width−2
     let bar = Style::default().fg(6).render("│", opts.color);
+    let lead = format!("{bar} ");
 
-    let src_rows: Vec<&str> = if content.is_empty() {
-        vec![""] // an all-blank body still renders one bar row
-    } else {
-        content.split('\n').collect()
-    };
-    let mut rows: Vec<String> = Vec::new();
-    for line in src_rows {
-        let wrapped: Vec<String> = if ansi_width(line) > text_w {
-            word_wrap_ansi(line, text_w)
+    let mut rows: Vec<Line> = Vec::new();
+    for line in content {
+        let wrapped: Vec<Line> = if ansi_width(&line.text) > text_w {
+            let mut pieces = word_wrap_ansi(&line.text, text_w);
+            if let Some(first) = pieces.first_mut() {
+                first.copy.join = line.copy.join;
+                first.copy.skip = line.copy.skip;
+            }
+            pieces
         } else {
-            vec![line.to_owned()]
+            vec![line]
         };
-        for v in wrapped {
-            let pad = text_w.saturating_sub(ansi_width(&v));
-            rows.push(format!("{bar} {v}{}", " ".repeat(pad)));
+        for mut v in wrapped {
+            let pad = text_w.saturating_sub(ansi_width(&v.text));
+            v.text.push_str(&" ".repeat(pad));
+            v.copy.pad += pad;
+            rows.push(v.behind(&lead, QUOTE_BORDER_COLS, true));
         }
     }
-    rows.join("\n")
+    rows
 }
 
 #[cfg(test)]

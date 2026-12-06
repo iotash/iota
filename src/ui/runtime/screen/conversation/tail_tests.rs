@@ -14,8 +14,10 @@ use crate::ui::render::widget::CallWidget;
 struct Lines(usize);
 
 impl Layout for Lines {
-    fn lines(&self, _width: usize) -> Vec<String> {
-        (0..self.0).map(|i| format!("t{i}")).collect()
+    fn lines(&self, _width: usize) -> Vec<crate::text::line::Line> {
+        (0..self.0)
+            .map(|i| crate::text::line::Line::new(format!("t{i}")))
+            .collect()
     }
 }
 
@@ -62,7 +64,7 @@ fn an_append_lands_above_the_tail_block_and_moves_its_number_on() {
     c.set_tail(Some(tail(2)));
     assert_eq!(c.pushed(), 50);
     assert_eq!(
-        c.plain_lines(50, 20).unwrap()[0].0,
+        c.plain_lines(50, 20).unwrap()[0].text,
         "t0",
         "numbered `pushed`"
     );
@@ -72,8 +74,8 @@ fn an_append_lands_above_the_tail_block_and_moves_its_number_on() {
         lines(&["r049", "r050", "r051", "t0", "t1"])
     );
     assert_eq!(c.pushed(), 52);
-    assert_eq!(c.plain_lines(51, 20).unwrap()[0].0, "r051");
-    assert_eq!(c.plain_lines(52, 20).unwrap()[0].0, "t0");
+    assert_eq!(c.plain_lines(51, 20).unwrap()[0].text, "r051");
+    assert_eq!(c.plain_lines(52, 20).unwrap()[0].text, "t0");
     assert_eq!(c.first_held(), 0);
 }
 
@@ -236,7 +238,7 @@ fn the_cap_never_drops_the_tail_block() {
     assert_eq!(&all[1..5], &rows(6, 4)[..]);
     assert_eq!(&all[5..], &lines(&["t0", "t1"])[..]);
     assert_eq!(c.first_held(), 6);
-    assert_eq!(c.plain_lines(10, 20).unwrap()[1].0, "t1");
+    assert_eq!(c.plain_lines(10, 20).unwrap()[1].text, "t1");
     assert_eq!(c.lines_after(0, 80, true).0.len(), 5);
 }
 

@@ -3,6 +3,20 @@
 All notable changes to iota are recorded here. The same notes, rendered, are at
 <https://iota.sh/changelog>.
 
+## Unreleased
+
+### Changed
+
+- **Copying from the conversation gives you text, not a picture of the
+  screen.** A dragged selection now copies a wrapped paragraph, list item or
+  quote as one line again (the space the wrap took is put back, a word it cut
+  is whole again), and leaves out what is only drawn: a list's hanging indent,
+  the `│` bar of a quote, the `▌` bar and margin of your own messages. A code
+  block keeps its indentation. A table copies as a Markdown table
+  (`| a | b |` with its header and `|---|` row) that pastes back into a chat
+  or a document as a table; a selection inside one cell copies just that
+  cell's text.
+
 ## 0.14.2 - 2026-11-27
 
 ### Changed

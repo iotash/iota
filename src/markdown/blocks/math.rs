@@ -18,6 +18,7 @@
 
 use crate::markdown::RenderOptions;
 use crate::markdown::fragment::{Fragment, Source};
+use crate::text::line::Line;
 
 /// The display-fence recognizers, now owned by [`crate::mathtext::delim`] (DESIGN D16): Go keeps
 /// `DisplayOpen`/`IsDisplayClose` in `delim.go:181-219` and the markdown writer calls across.
@@ -65,16 +66,13 @@ impl MathBlock {
 }
 
 /// The 2D layout of a display formula's source at `width`, each row behind [`MATH_INDENT`].
-pub(crate) fn render_math(src: &str, width: usize) -> String {
+pub(crate) fn render_math(src: &str, width: usize) -> Vec<Line> {
     let width = width.saturating_sub(MATH_INDENT.len());
     let (block, _ok) = crate::mathtext::render_2d(src, width);
-    let mut out = String::new();
-    for r in block.split('\n') {
-        out.push_str(MATH_INDENT);
-        out.push_str(r);
-        out.push('\n');
-    }
-    out
+    block
+        .split('\n')
+        .map(|r| Line::new(format!("{MATH_INDENT}{r}")))
+        .collect()
 }
 
 #[cfg(test)]

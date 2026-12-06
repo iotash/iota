@@ -35,6 +35,7 @@
 use std::collections::VecDeque;
 
 use crate::text::ansi::{ansi_width, strip_ansi, wrap_ansi};
+use crate::text::line::{CopyMap, Line};
 use crate::ui::block::{Block, Live, LiveId};
 use crate::ui::render::theme::{FAINT, RESET};
 use crate::ui::surface::search::{highlight_line, match_ranges};
@@ -47,14 +48,14 @@ pub(crate) const BLOCK_CAP: usize = 200_000;
 pub(crate) const TRIMMED: &str = "earlier output trimmed — /export has the full text";
 
 /// What a block holds beyond itself once it has been laid out: its display lines at one width
-/// (at least one: an empty layout holds its place as one blank line), which of them continue the
-/// line before (`Block::display`), and — a laid-out block's — its search text. Boxed, because
+/// (at least one: an empty layout holds its place as one blank line), what a copy reads off each
+/// (`Block::display`'s [`CopyMap`]), and — a laid-out block's — its search text. Boxed, because
 /// the commonest entry by far, a row that fits the screen, never needs any of it and so pays one
 /// pointer, not the struct.
 struct Cache {
     width: usize,
     lines: Vec<String>,
-    joins: Vec<bool>,
+    copy: Vec<CopyMap>,
     /// A laid-out block's plain lines at the FIRST width it was laid out at, joined by `\n`, kept
     /// across re-layouts — what a search scans never depends on the width, so a resize lays
     /// nothing out for a search (a row's search text is the row itself: empty here).
@@ -108,13 +109,14 @@ impl Entry {
         }
         let mut display = self.block.display(width);
         if display.is_empty() {
-            display.push((String::new(), false));
+            display.push(Line::default());
         }
-        let (lines, joins): (Vec<String>, Vec<bool>) = display.into_iter().unzip();
+        let (lines, copy): (Vec<String>, Vec<CopyMap>) =
+            display.into_iter().map(|l| (l.text, l.copy)).unzip();
         if let Some(l) = &mut self.cache {
             l.width = width;
             l.lines = lines;
-            l.joins = joins;
+            l.copy = copy;
             return;
         }
         let text = if matches!(self.block, Block::Row(_)) {
@@ -125,22 +127,24 @@ impl Entry {
         self.cache = Some(Box::new(Cache {
             width,
             lines,
-            joins,
+            copy,
             text,
         }));
     }
 
-    /// The display lines at `width` with whether each continues the line before (a segment the
-    /// screen's wrap made).
-    fn lines_joined(&mut self, width: usize) -> Vec<(String, bool)> {
+    /// The display lines at `width` with what a copy reads off each.
+    fn copy_lines(&mut self, width: usize) -> Vec<Line> {
         self.fill(width);
         match (&self.block, &self.cache) {
-            (Block::Row(t), _) if self.cols <= width => vec![(t.clone(), false)],
+            (Block::Row(t), _) if self.cols <= width => vec![Line::new(t.clone())],
             (_, Some(l)) => l
                 .lines
                 .iter()
-                .cloned()
-                .zip(l.joins.iter().copied())
+                .zip(&l.copy)
+                .map(|(text, copy)| Line {
+                    text: text.clone(),
+                    copy: copy.clone(),
+                })
                 .collect(),
             _ => Vec::new(),
         }
@@ -732,16 +736,19 @@ impl Conversation {
     }
 
     /// Block number `n`'s display lines at `width`, every escape stripped — SGR and OSC 8
-    /// hyperlinks alike (what a selection copies: the text the screen shows), each
-    /// with whether it continues the line before — a row's wrap segments do, a laid-out block's
-    /// own lines do not; `None` once the cap has dropped it.
-    pub(crate) fn plain_lines(&mut self, n: u64, width: usize) -> Option<Vec<(String, bool)>> {
+    /// hyperlinks alike (what a selection copies: the text the screen shows), each with what a
+    /// copy reads off it ([`CopyMap`]: its join, its decoration, a table's cells); `None` once
+    /// the cap has dropped it.
+    pub(crate) fn plain_lines(&mut self, n: u64, width: usize) -> Option<Vec<Line>> {
         let i = self.index_of(n)?;
         Some(
             self.rows[i]
-                .lines_joined(width)
+                .copy_lines(width)
                 .into_iter()
-                .map(|(l, j)| (strip_ansi(&l), j))
+                .map(|l| Line {
+                    text: strip_ansi(&l.text),
+                    copy: l.copy,
+                })
                 .collect(),
         )
     }

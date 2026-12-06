@@ -23,16 +23,17 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::text::ansi::wrap_ansi;
+use crate::text::line::{Join, Line, screen_wrap, texts};
 use crate::tool::fmt::{LabelBody, ToolLabel};
 use crate::ui::render::theme::{BG_DEFAULT, HOST_BAR, RESET, REV_ON, USER_BAR};
 
 /// Lays a block out from its source at a width.
 pub trait Layout: Send + Sync {
-    /// The block's rows at `width` columns (an empty `Vec` for a block with nothing to show). A
-    /// row wider than `width` is wrapped by the screen, but a layout fits its rows itself — that
-    /// is the point of having one.
-    fn lines(&self, width: usize) -> Vec<String>;
+    /// The block's rows at `width` columns (an empty `Vec` for a block with nothing to show),
+    /// each saying how a copy reads it ([`Line`]: how it joins the row before, the decoration
+    /// around its text, a table's cells). A row wider than `width` is wrapped by the screen, but a
+    /// layout fits its rows itself — that is the point of having one.
+    fn lines(&self, width: usize) -> Vec<Line>;
 }
 
 /// One unit of the conversation (module docs).
@@ -95,32 +96,26 @@ impl Block {
     /// rendered at `width`. (The screen then wraps whatever is still wider than the viewport —
     /// [`Block::display`].)
     pub fn render(&self, width: usize) -> Vec<String> {
+        texts(self.laid_lines(width))
+    }
+
+    /// [`Block::render`] with what a copy reads off each line.
+    fn laid_lines(&self, width: usize) -> Vec<Line> {
         match self {
-            Self::Row(t) => vec![t.clone()],
+            Self::Row(t) => vec![Line::new(t.clone())],
             Self::Laid(l) => l.lines(width),
             Self::Live(l) => l.layout.lines(width),
         }
     }
 
-    /// The block's display lines at `width`: [`Block::render`], every line wider than `width`
-    /// wrapped (`wrap_ansi` carries the SGR across the break) — each with whether it CONTINUES the
-    /// line before it (a segment the screen's wrap made) or starts a line of its own. A copy joins
-    /// the continuations back and separates the rest.
-    pub fn display(&self, width: usize) -> Vec<(String, bool)> {
-        let mut out = Vec::new();
-        for line in self.render(width) {
-            if width > 0 && crate::text::ansi::ansi_width(&line) > width {
-                out.extend(
-                    wrap_ansi(&line, width)
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, seg)| (seg, i > 0)),
-                );
-            } else {
-                out.push((line, false));
-            }
-        }
-        out
+    /// The block's display lines at `width`: its laid-out lines, every one wider than `width`
+    /// wrapped by the screen ([`screen_wrap`]: `wrap_ansi` carries the SGR across the break, the
+    /// segments after the first glue on) — each saying how a copy joins it to the line before.
+    pub fn display(&self, width: usize) -> Vec<Line> {
+        self.laid_lines(width)
+            .into_iter()
+            .flat_map(|l| screen_wrap(l, width))
+            .collect()
     }
 }
 
@@ -259,8 +254,12 @@ impl Tab {
     }
 }
 
+/// For a copy (copy-joins) the bar and the gutter — columns 0 and 1 — are decoration on every
+/// row, the tab's two leading columns too, and so is a row's padding; a row the wrap broke glues
+/// onto the one before (the wrap is a hard one, every character kept), a line the user typed
+/// starts a line of its own.
 impl Layout for UserBlock {
-    fn lines(&self, width: usize) -> Vec<String> {
+    fn lines(&self, width: usize) -> Vec<Line> {
         const GUTTER: usize = 2;
         let w = width.max(8);
         let color = crate::app::color::enabled();
@@ -269,28 +268,35 @@ impl Layout for UserBlock {
         } else {
             USER_BAR
         };
-        let tab = self.tab.as_ref().map(|t| t.row(w, color, bar));
-        tab.into_iter()
-            .chain(
-                crate::text::ansi::wrap_by_width(&self.text, w - GUTTER)
-                    .into_iter()
-                    .map(|row| {
-                        let pad = (w - GUTTER).saturating_sub(crate::text::width::str_width(&row));
-                        let pad = " ".repeat(pad);
-                        if color {
-                            format!("{REV_ON}{bar}▌{BG_DEFAULT} {row}{pad}{RESET}")
-                        } else {
-                            format!("▌ {row}{pad}")
-                        }
-                    }),
-            )
-            .collect()
+        let tab = self
+            .tab
+            .as_ref()
+            .map(|t| Line::joined(t.row(w, color, bar), Join::Start, GUTTER));
+        let body = self.text.split('\n').flat_map(|line| {
+            crate::text::ansi::wrap_by_width(line, w - GUTTER)
+                .into_iter()
+                .enumerate()
+                .map(move |(i, row)| {
+                    let pad = (w - GUTTER).saturating_sub(crate::text::width::str_width(&row));
+                    let fill = " ".repeat(pad);
+                    let text = if color {
+                        format!("{REV_ON}{bar}▌{BG_DEFAULT} {row}{fill}{RESET}")
+                    } else {
+                        format!("▌ {row}{fill}")
+                    };
+                    let join = if i == 0 { Join::Start } else { Join::Glue };
+                    let mut line = Line::joined(text, join, GUTTER);
+                    line.copy.pad = pad;
+                    line
+                })
+        });
+        tab.into_iter().chain(body).collect()
     }
 }
 
 /// Assistant markdown: a closed buffering block laid out from its source.
 impl Layout for crate::markdown::Fragment {
-    fn lines(&self, width: usize) -> Vec<String> {
+    fn lines(&self, width: usize) -> Vec<Line> {
         Self::lines(self, width)
     }
 }
@@ -311,11 +317,11 @@ impl std::fmt::Debug for Block {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Row(t) => f.debug_tuple("Row").field(t).finish(),
-            Self::Laid(l) => f.debug_tuple("Laid").field(&l.lines(80)).finish(),
+            Self::Laid(l) => f.debug_tuple("Laid").field(&texts(l.lines(80))).finish(),
             Self::Live(l) => f
                 .debug_tuple("Live")
                 .field(&l.id)
-                .field(&l.layout.lines(80))
+                .field(&texts(l.layout.lines(80)))
                 .field(&l.open)
                 .finish(),
         }
@@ -326,6 +332,8 @@ impl std::fmt::Debug for Block {
 mod tests {
     use super::{Layout, UserBlock};
     use crate::text::ansi::strip_sgr;
+    use crate::text::line::Join::{Glue, Start};
+    use crate::text::line::texts;
     use crate::text::width::str_width;
 
     /// The name herdr-core claims (`host::MessageEnvelope`), as the presenter hands it over.
@@ -338,7 +346,7 @@ mod tests {
     fn the_user_block_is_one_reverse_span_with_a_gray_bar() {
         // 78 columns of text beside the gutter, then 5 more: the wrap lands at column 2 too.
         let text = format!("{}{}", "x".repeat(78), "tail.");
-        let rows = UserBlock::new(&text, None).lines(80);
+        let rows = texts(UserBlock::new(&text, None).lines(80));
         assert_eq!(
             rows,
             [
@@ -352,7 +360,7 @@ mod tests {
         for row in &rows {
             assert_eq!(str_width(&strip_sgr(row)), 80, "full width: {row:?}");
         }
-        let one = UserBlock::new("hi", None).lines(20);
+        let one = texts(UserBlock::new("hi", None).lines(20));
         assert_eq!(
             one,
             [format!(
@@ -370,7 +378,7 @@ mod tests {
     fn a_tagged_message_gets_a_tab_row_above_its_inner_text() {
         let b = UserBlock::new(r#"<hc from="worker-2" urgent>build is green</hc>"#, HC);
         assert_eq!(b.text, "build is green");
-        let rows = b.lines(40);
+        let rows = texts(b.lines(40));
         assert_eq!(rows.len(), 2, "tab + one block row: {rows:?}");
         let g = "\x1b[48;5;30m";
         assert_eq!(
@@ -388,7 +396,8 @@ mod tests {
             )
         );
         // One tab row whatever the inner text's length; the block wraps under it as before.
-        let long = UserBlock::new(&format!("<hc from=\"a\">{}</hc>", "x".repeat(60)), HC).lines(40);
+        let long =
+            texts(UserBlock::new(&format!("<hc from=\"a\">{}</hc>", "x".repeat(60)), HC).lines(40));
         assert_eq!(long.len(), 3, "{long:?}");
         assert_eq!(strip_sgr(&long[0]), "  hc from:a ");
     }
@@ -397,7 +406,7 @@ mod tests {
     /// `… +N args` tail, and the one left is cut with `…`.
     #[test]
     fn the_tab_is_cut_to_the_width_with_the_labels_tail() {
-        let tab = |msg: &str, w: usize| strip_sgr(&UserBlock::new(msg, HC).lines(w)[0]);
+        let tab = |msg: &str, w: usize| strip_sgr(&texts(UserBlock::new(msg, HC).lines(w))[0]);
         let msg = r#"<hc from="worker-2" to="lead" topic="the release">x</hc>"#;
         assert_eq!(
             tab(msg, 80),
@@ -419,6 +428,22 @@ mod tests {
         assert_eq!(tab(msg, 20), "  hc … +3 args ");
     }
 
+    /// For a copy: every row skips the bar and the gutter, a tab row its two leading columns; a
+    /// row the wrap cut glues on, a line the user typed starts anew; the padding is padding.
+    #[test]
+    fn the_user_blocks_rows_say_what_a_copy_leaves_out() {
+        let b = UserBlock::new("<hc from=\"w\">abcdefghijkl\n中</hc>", HC);
+        let got: Vec<_> = b
+            .lines(12)
+            .iter()
+            .map(|l| (l.copy.join, l.copy.skip, l.copy.pad))
+            .collect();
+        assert_eq!(
+            got,
+            [(Start, 2, 0), (Start, 2, 0), (Glue, 2, 8), (Start, 2, 8)]
+        );
+    }
+
     /// A long host message: the block is handed the full text, so the tab is there and the bound
     /// a paste's echo gets eats the inner text's tail — 20 lines and `… +N more lines`.
     #[test]
@@ -430,7 +455,7 @@ mod tests {
             b.text,
             format!("{}\n… +5 more lines", body[..20].join("\n"))
         );
-        assert_eq!(b.lines(80).len(), 1 + 21);
+        assert_eq!(texts(b.lines(80)).len(), 1 + 21);
     }
 
     /// Anything that is not exactly one element — here, text after it — has no tab and keeps
@@ -441,7 +466,7 @@ mod tests {
         let b = UserBlock::new(msg, HC);
         assert!(b.tab.is_none());
         assert_eq!(b.text, msg);
-        let rows = b.lines(80);
+        let rows = texts(b.lines(80));
         assert_eq!(rows.len(), 1);
         assert!(strip_sgr(&rows[0]).starts_with(&format!("▌ {msg}")));
     }
@@ -454,7 +479,7 @@ mod tests {
         let plain = UserBlock::new(msg, None);
         assert!(plain.tab.is_none());
         assert_eq!(plain.text, msg);
-        assert_eq!(plain.lines(80).len(), 1);
+        assert_eq!(texts(plain.lines(80)).len(), 1);
         let other = r#"<foo from="a">x</foo>"#;
         let b = UserBlock::new(other, HC);
         assert!(b.tab.is_none());
@@ -465,7 +490,7 @@ mod tests {
     /// not by chars — the row still 80 wide.
     #[test]
     fn the_cjk_user_block_pads_by_display_width() {
-        let rows = UserBlock::new("中文一行", None).lines(80);
+        let rows = texts(UserBlock::new("中文一行", None).lines(80));
         assert_eq!(
             rows,
             [format!(
@@ -482,7 +507,7 @@ mod tests {
     fn the_bar_cell_parses_as_reversed_gray_on_the_block() {
         use crate::ui::render::spans::ansi_to_spans_with;
         use ratatui::style::{Color, Modifier};
-        let row = &UserBlock::new("hi", None).lines(20)[0];
+        let row = &texts(UserBlock::new("hi", None).lines(20))[0];
         let line = ansi_to_spans_with(row, true);
         let spans: Vec<_> = line
             .spans

@@ -292,7 +292,8 @@ fn the_standalone_renderers_are_escape_free() {
 fn the_user_block_is_the_bar_and_plain_text() {
     use iota::ui::facade::{Layout as _, UserBlock};
     no_color();
-    let rows = UserBlock::new(&format!("{}tail", "x".repeat(18)), None).lines(20);
+    let rows =
+        iota::text::line::texts(UserBlock::new(&format!("{}tail", "x".repeat(18)), None).lines(20));
     assert_eq!(rows, ["▌ xxxxxxxxxxxxxxxxxx", "▌ tail              "]);
 }
 
@@ -302,7 +303,9 @@ fn the_user_block_is_the_bar_and_plain_text() {
 fn the_tab_is_plain_text_without_colour() {
     use iota::ui::facade::{Layout as _, UserBlock};
     no_color();
-    let rows = UserBlock::new(r#"<hc from="worker-2" urgent>done</hc>"#, Some("hc")).lines(30);
+    let rows = iota::text::line::texts(
+        UserBlock::new(r#"<hc from="worker-2" urgent>done</hc>"#, Some("hc")).lines(30),
+    );
     assert_eq!(
         rows,
         [
@@ -325,7 +328,7 @@ fn the_plain_tab_never_exceeds_the_width() {
         r#"<hc conversation-identifier="abc">x</hc>"#,
     ] {
         for w in [8, 20] {
-            let rows = UserBlock::new(msg, Some("hc")).lines(w);
+            let rows = iota::text::line::texts(UserBlock::new(msg, Some("hc")).lines(w));
             assert!(str_width(&rows[0]) <= w, "{w}: {:?}", rows[0]);
             assert!(rows[0].starts_with("  hc"), "{w}: {:?}", rows[0]);
         }
