@@ -753,6 +753,18 @@ impl Conversation {
         )
     }
 
+    /// What a copy reads off display line `line` of block `n` as laid out at `width`, when the
+    /// block was laid out there (a row that fits has no map: it is all text, `None`).
+    pub(crate) fn copy_map(&self, n: u64, line: usize, width: usize) -> Option<&CopyMap> {
+        let entry = self.rows.get(self.index_of(n)?)?;
+        entry
+            .cache
+            .as_ref()
+            .filter(|c| c.width == width)?
+            .copy
+            .get(line)
+    }
+
     /// Block `index`'s lines at `width` with the search's matches highlighted, or `None` when it
     /// has none (the cached lines serve then). A row is highlighted BEFORE it is wrapped, so a
     /// match its wrap splits is lit on both lines; a laid-out block line by line, its occurrences

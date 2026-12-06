@@ -80,8 +80,9 @@ pub(crate) const CODE_INDENT: &str = "  ";
 /// `width` wraps under the same indent — the gutter holds on every row — with its SGR carried
 /// across the break (`wrap_ansi`).
 ///
-/// For a copy (copy-joins) a line's indent is its own and copies; a wrapped row's is decoration,
-/// and the row glues onto the one before (a hard wrap keeps every byte).
+/// For a copy (copy-joins, owner 2026-12-06) the margin is decoration on every row — only the
+/// code's own indentation copies — and a wrapped row glues onto the one before (a hard wrap
+/// keeps every byte).
 pub(crate) fn indent_code(code: &str, width: usize) -> Vec<Line> {
     let s = code.strip_suffix('\n').unwrap_or(code);
     let room = width.saturating_sub(CODE_INDENT.len()).max(1);
@@ -89,14 +90,11 @@ pub(crate) fn indent_code(code: &str, width: usize) -> Vec<Line> {
     for line in s.split('\n') {
         if ansi_width(line) > room {
             for (i, piece) in wrap_ansi(line, room).into_iter().enumerate() {
-                out.push(if i == 0 {
-                    Line::new(piece).behind(CODE_INDENT, CODE_INDENT.len(), false)
-                } else {
-                    Line::joined(piece, Join::Glue, 0).behind(CODE_INDENT, CODE_INDENT.len(), true)
-                });
+                let join = if i == 0 { Join::Start } else { Join::Glue };
+                out.push(Line::joined(piece, join, 0).behind(CODE_INDENT, CODE_INDENT.len(), true));
             }
         } else {
-            out.push(Line::new(line).behind(CODE_INDENT, CODE_INDENT.len(), false));
+            out.push(Line::new(line).behind(CODE_INDENT, CODE_INDENT.len(), true));
         }
     }
     out

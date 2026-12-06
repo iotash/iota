@@ -6,7 +6,8 @@
 //! a display column. A selection can therefore run past the viewport — the drag scrolls it, and the
 //! ends stay on their text while new output arrives.
 //!
-//! - **Drawn** as a fill on the screen's cells only ([`span`]): the cells keep their foreground
+//! - **Drawn** as a fill on the screen's cells only — the cells a copy takes and no other
+//!   ([`taken`], ONE rule for both: what is not copied is not selected): the cells keep their foreground
 //!   and take the `theme::SELECTION_BG` background, their reverse dropped (a user block's cells
 //!   read as the fill too); under `NO_COLOR` reverse video instead. The rows themselves are
 //!   never touched, so a write-out (`Ctrl+O`, the exit) never carries a selection's styling.
@@ -14,7 +15,7 @@
 //!   SGR stripped; a line the screen or a layout wrapped joined back into one — with one space
 //!   where the wrap ate one, verbatim where it broke a word ([`Join`]); the decoration a layout
 //!   draws around its text — a quote's bar, the user block's bar and gutter, a list's hanging
-//!   indent, a padded row's padding — left out ([`CopyMap`]'s `skip` and `pad`); a table given
+//!   indent, a code block's margin, a padded row's padding — left out ([`CopyMap`]'s `skip` and `pad`); a table given
 //!   back as a GFM pipe table of the cells touched, or one cell's text alone when only one is
 //!   ([`Copy::table`]). Every other line — between blocks, and a block's own lines — separated by
 //!   `\n`, trailing blanks trimmed.
@@ -25,7 +26,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::text::line::{CopyMap, Join, Line};
+use crate::text::line::{Cell, CopyMap, Join, Line};
 use crate::text::width::{graphemes, str_width};
 
 /// One display cell of the conversation buffer.
@@ -134,11 +135,9 @@ impl Copy {
     /// last one with exactly one space, its own leading blanks (a hanging indent) dropped and the
     /// last one's trailing blanks (a padded row's) trimmed; a `Glue` is appended verbatim.
     fn line(&mut self, line: &Line, from: usize, to: usize) {
-        let CopyMap {
-            join, skip, pad, ..
-        } = line.copy;
-        let end = str_width(&line.text).saturating_sub(pad);
-        let piece = slice_cols(&line.text, from.max(skip), to.min(end));
+        let join = line.copy.join;
+        let (a, b) = line_cols(&line.copy, str_width(&line.text), from, to);
+        let piece = slice_cols(&line.text, a, b);
         let last = match self.lines.last_mut() {
             Some(last) if self.open && join != Join::Start => last,
             _ => {
@@ -185,7 +184,8 @@ impl Copy {
                 continue;
             };
             for c in spans.iter().filter(|c| from < c.to && c.from < to) {
-                let piece = slice_cols(&line.text, from.max(c.from), to.min(c.to - c.pad));
+                let (a, b) = cell_cols(c, from, to);
+                let piece = slice_cols(&line.text, a, b);
                 let segs = cells.entry((c.row, c.col)).or_default();
                 match (segs.last_mut(), c.join) {
                     (Some(seg), Join::Space) => {
@@ -228,6 +228,37 @@ impl Copy {
         let rows: BTreeSet<usize> = cells.keys().map(|&(r, _)| r).filter(|&r| r > 0).collect();
         self.lines.extend(rows.into_iter().map(row_of));
     }
+}
+
+/// The columns of a display line `cols` wide that the selection's span `[from, to)` on it TAKES
+/// — the ONE rule for what is copied and what is painted as selected (owner 2026-12-06: what is
+/// not copied is not selected): off a table, the span less the line's decoration (`skip` at the
+/// start, `pad` at the end); on a table's line, the span within each cell's text area (its
+/// padding, its borders and a border line's every column left out). A blank line's one cell is
+/// taken, so a selected blank line shows.
+pub(crate) fn taken(copy: &CopyMap, cols: usize, from: usize, to: usize) -> Vec<(usize, usize)> {
+    match &copy.cells {
+        Some(cells) => cells
+            .iter()
+            .map(|c| cell_cols(c, from, to))
+            .filter(|(a, b)| a < b)
+            .collect(),
+        None if cols == 0 => (from < to).then_some((from, to)).into_iter().collect(),
+        None => {
+            let (a, b) = line_cols(copy, cols, from, to);
+            (a < b).then_some((a, b)).into_iter().collect()
+        }
+    }
+}
+
+/// The span `[from, to)` on a line `cols` wide, less its decoration (empty when `from >= to`).
+fn line_cols(copy: &CopyMap, cols: usize, from: usize, to: usize) -> (usize, usize) {
+    (from.max(copy.skip), to.min(cols.saturating_sub(copy.pad)))
+}
+
+/// The span `[from, to)` within cell `c`'s text: its area less its padding.
+fn cell_cols(c: &Cell, from: usize, to: usize) -> (usize, usize) {
+    (from.max(c.from), to.min(c.to - c.pad))
 }
 
 /// The display lines `[first, last]` of the one line that display line `at` belongs to: back to
@@ -500,22 +531,27 @@ mod tests {
     }
 
     /// A code line the SCREEN hard-wrapped (spaces at the break and all) rejoins byte for byte;
-    /// a code line's own indentation is its text and stays.
+    /// the block's two-column margin is not copied, a code line's own indentation is.
     #[test]
     fn a_code_line_the_screen_wrapped_rejoins_byte_for_byte() {
         let code = "    let x = call(a,  b);";
-        let mut block = vec![ln("  fn f() {", Join::Start, 0)];
-        block.extend(crate::text::line::screen_wrap(
-            Line::new(format!("  {code}")),
-            9,
-        ));
-        block.push(ln("  }", Join::Start, 0));
+        let margin = |t: &str| Line::new(t).behind("  ", 2, true);
+        let mut block = vec![margin("fn f() {")];
+        block.extend(crate::text::line::screen_wrap(margin(code), 9));
+        block.push(margin("}"));
         assert!(block.len() > 4, "{block:?}");
         let last = block.len() - 1;
         assert_eq!(
             copy(&block, (0, 0), (last, 9)),
-            format!("  fn f() {{\n  {code}\n  }}")
+            format!("fn f() {{\n{code}\n}}")
         );
+    }
+
+    /// A real code block copies without its margin, with its own indentation.
+    #[test]
+    fn a_code_blocks_copy_has_no_margin() {
+        let blocks = reply("```\nfn main() {\n    body();\n}\n```\n", 40);
+        assert_eq!(whole(&blocks, 0, 40), "fn main() {\n    body();\n}");
     }
 
     /// A selection that ends inside a continuation keeps the columns it covers there.

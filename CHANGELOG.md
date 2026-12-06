@@ -11,8 +11,10 @@ All notable changes to iota are recorded here. The same notes, rendered, are at
   screen.** A dragged selection now copies a wrapped paragraph, list item or
   quote as one line again (the space the wrap took is put back, a word it cut
   is whole again), and leaves out what is only drawn: a list's hanging indent,
-  the `│` bar of a quote, the `▌` bar and margin of your own messages. A code
-  block keeps its indentation. A table copies as a Markdown table
+  the `│` bar of a quote, the `▌` bar and margin of your own messages, the
+  left margin of a code block (the code's own indentation is kept). What is
+  left out is not highlighted either: the selection lights exactly what will
+  be copied. A table copies as a Markdown table
   (`| a | b |` with its header and `|---|` row) that pastes back into a chat
   or a document as a table; a selection inside one cell copies just that
   cell's text.

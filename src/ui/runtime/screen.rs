@@ -46,6 +46,7 @@ use ratatui::text::{Line, Text};
 use ratatui::widgets::Paragraph;
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
+use crate::text::line::CopyMap;
 use crate::ui::render::frame::FrameView;
 use crate::ui::render::selection::{self, Point, Selection};
 use crate::ui::render::spans::ansi_to_spans;
@@ -714,7 +715,7 @@ impl<W: Write> Screen<W> {
             self.scroll_region(n, vis)?;
         }
         self.mark_view(usize::from(width));
-        let mut lit = self.selected_cells(&lines);
+        let mut lit = self.selected_cells(&lines, usize::from(width));
         let conv = Rect::new(0, 0, width, vis);
         let frame = Rect::new(0, vis, width, frame_h);
         // A frame taller than the screen leaves rows out at its top (`FrameMap::cut_for`).
@@ -777,20 +778,29 @@ impl<W: Write> Screen<W> {
     }
 
     /// The cells the selection covers on this draw, as (screen row, from column, to column):
-    /// `lines` are the visible rows, and [`Screen::marks`] says where each came from — a covered
-    /// row has no mark, so the selection is never painted onto the frame.
-    fn selected_cells(&self, lines: &[Line<'_>]) -> Vec<(u16, u16, u16)> {
+    /// `lines` are the visible rows at `width`, and [`Screen::marks`] says where each came from —
+    /// a covered row has no mark, so the selection is never painted onto the frame. Only the
+    /// columns a copy takes are painted ([`selection::taken`]: what is not copied is not
+    /// selected — a bar, a gutter, an indent, a margin, padding, a table's borders).
+    fn selected_cells(&self, lines: &[Line<'_>], width: usize) -> Vec<(u16, u16, u16)> {
         let Some(sel) = self.sel else {
             return Vec::new();
         };
+        let plain = CopyMap::default();
+        let cell = |v: usize| u16::try_from(v).unwrap_or(u16::MAX);
         let mut out = Vec::new();
         for (y, mark) in self.marks.iter().enumerate() {
             let Some((n, line)) = *mark else { continue };
             let cols = lines.get(y).map_or(0, Line::width);
-            if let Some((from, to)) = sel.span(n, line, cols) {
-                let cell = |v: usize| u16::try_from(v).unwrap_or(u16::MAX);
-                out.push((cell(y), cell(from), cell(to)));
-            }
+            let Some((from, to)) = sel.span(n, line, cols) else {
+                continue;
+            };
+            let map = self.conv.copy_map(n, line, width).unwrap_or(&plain);
+            out.extend(
+                selection::taken(map, cols, from, to)
+                    .into_iter()
+                    .map(|(a, b)| (cell(y), cell(a), cell(b))),
+            );
         }
         out
     }

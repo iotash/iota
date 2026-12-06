@@ -1195,7 +1195,8 @@ fn the_edge_scroll_speeds_up_with_the_distance_below_the_viewport() {
 }
 
 /// Copying laid-out blocks (S7a review B1, copy-joins): a drag over a code block and a table copies
-/// the code line for line — a laid-out block is many lines, not one row wrapped into segments —
+/// the code line for line without its margin — a laid-out block is many lines, not one row
+/// wrapped into segments —
 /// and the table as a pipe table, never its box; a triple-click inside one copies the one line
 /// under the pointer. A row the screen wraps still copies back as the one line it was committed
 /// as.
@@ -1225,9 +1226,9 @@ fn a_drag_over_a_code_block_and_a_table_copies_the_code_and_the_table_as_text() 
     assert_eq!(
         text,
         [
-            "  fn main() {",
-            "      body();",
-            "  }",
+            "fn main() {",
+            "    body();",
+            "}",
             "",
             "| a | b |",
             "|---|---|",
@@ -1246,7 +1247,7 @@ fn a_drag_over_a_code_block_and_a_table_copies_the_code_and_the_table_as_text() 
         },
     );
     select(&mut s, SelectOp::Release);
-    assert_eq!(s.take_copied().as_deref(), Some("      body();"));
+    assert_eq!(s.take_copied().as_deref(), Some("    body();"));
 }
 
 /// A drag over a block still being written (tui-plan S7b): the view is held while the block grows
@@ -1280,7 +1281,7 @@ fn a_drag_over_a_growing_code_block_holds_the_view_and_copies_its_lines() {
     select(&mut s, SelectOp::Release);
     assert_eq!(
         s.take_copied().as_deref(),
-        Some("  fn step_1() {}\n  fn step_2() {}")
+        Some("fn step_1() {}\nfn step_2() {}")
     );
 }
 
@@ -1477,8 +1478,10 @@ fn paging_under_a_floating_area_skips_no_line() {
 }
 
 /// The case the fill exists for: a user block is reverse video already, so a reversed selection
-/// over it could not be seen. Selected, the block's cells — its `▌` bar among them — are the fill
-/// behind the terminal's foreground, not reversed; the rows around it are filled the same way.
+/// over it could not be seen. Selected, the block's text cells are the fill behind the terminal's
+/// foreground, not reversed; the rows around it are filled the same way. Its `▌` bar, its gutter
+/// and its padding are never copied, so never lit (copy-joins: what is not copied is not
+/// selected).
 #[test]
 fn a_selection_over_a_user_block_is_the_fill_not_reverse_video() {
     let (mut s, buf) = mouse_screen(40, 12);
@@ -1518,9 +1521,140 @@ fn a_selection_over_a_user_block_is_the_fill_not_reverse_video() {
     let lit = |r, c| p.screen().cell(r, c).is_some_and(filled);
     assert!(lit(0, 0) && lit(1, 3), "the rows above");
     assert!(
-        (0..13).all(|c| lit(row, c)),
-        "the block's cells, its bar too: the fill, not reversed"
+        (2..13).all(|c| lit(row, c)),
+        "the block's text: the fill, not reversed"
     );
+    assert!(
+        !lit(row, 0) && !lit(row, 1),
+        "the bar and the gutter are not lit"
+    );
+    assert!((13..40).all(|c| !lit(row, c)), "the padding is not lit");
+}
+
+/// A reply's blocks pushed at 40 columns, the whole conversation dragged over, drawn: the
+/// replayed screen's rows and which of their cells are lit.
+fn lit_after_dragging_over(md: &str) -> (Vec<String>, Vec<Vec<bool>>) {
+    let (mut s, buf) = mouse_screen(40, 24);
+    s.push(crate::ui::testutil::markdown_blocks(md));
+    s.draw_frame(&frame(40), None).unwrap();
+    select(
+        &mut s,
+        SelectOp::Press {
+            col: 0,
+            row: 0,
+            clicks: 1,
+        },
+    );
+    select(&mut s, SelectOp::Drag { col: 39, row: 19 });
+    s.draw_frame(&frame(40), None).unwrap();
+    let p = replay(&buf, 24, 40);
+    let lit = (0..20)
+        .map(|r| {
+            (0..40)
+                .map(|c| p.screen().cell(r, c).is_some_and(filled))
+                .collect()
+        })
+        .collect();
+    (grid(&p)[..20].to_vec(), lit)
+}
+
+/// The columns of `row` that hold a glyph (not a blank).
+fn glyphs(row: &str) -> Vec<usize> {
+    row.chars()
+        .enumerate()
+        .filter(|(_, c)| *c != ' ')
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// A quote's `│ ` is never copied, so never lit — two bars on a nested quote's rows — while every
+/// glyph of its text is.
+#[test]
+fn a_drag_over_a_quote_lights_no_bar() {
+    let (rows, lit) = lit_after_dragging_over(
+        "> a quoted paragraph long enough to wrap at forty columns, yes\n>\n> > inner\n",
+    );
+    let quoted: Vec<usize> = (0..rows.len())
+        .filter(|&r| rows[r].starts_with('│'))
+        .collect();
+    assert!(quoted.len() >= 4, "{rows:#?}");
+    for &r in &quoted {
+        let bars = if rows[r].starts_with("│ │") { 4 } else { 2 };
+        assert!(
+            (0..bars).all(|c| !lit[r][c]),
+            "row {r} lights a bar: {:?}",
+            rows[r]
+        );
+        for c in glyphs(&rows[r]).into_iter().filter(|&c| c >= bars) {
+            assert!(lit[r][c], "row {r} col {c} unlit: {:?}", rows[r]);
+        }
+    }
+    assert!(rows.iter().any(|r| r.starts_with("│ │ inner")), "{rows:#?}");
+}
+
+/// A list item's wrapped continuation: its hanging indent is never lit, its text is; the item's
+/// first row is lit from the bullet.
+#[test]
+fn a_drag_over_a_wrapped_list_item_lights_no_hanging_indent() {
+    let (rows, lit) =
+        lit_after_dragging_over("- a list item long enough to wrap at forty columns and more\n");
+    assert!(rows[0].starts_with("• a list item"), "{rows:#?}");
+    assert!(
+        rows[1].starts_with("  ") && rows[1].trim() != "",
+        "{rows:#?}"
+    );
+    assert!(lit[0][0], "the bullet is copied and lit");
+    assert!(
+        !lit[1][0] && !lit[1][1],
+        "the indent is not lit: {:?}",
+        rows[1]
+    );
+    for c in glyphs(&rows[1]) {
+        assert!(lit[1][c], "col {c} unlit: {:?}", rows[1]);
+    }
+}
+
+/// A code block's two-column margin is never lit; the code's own indentation is (it copies).
+#[test]
+fn a_drag_over_a_code_block_lights_no_margin() {
+    let (rows, lit) = lit_after_dragging_over("```\nfn main() {\n    body();\n}\n```\n");
+    assert_eq!(rows[..3], ["  fn main() {", "      body();", "  }"]);
+    for r in 0..3 {
+        assert!(!lit[r][0] && !lit[r][1], "row {r} lights the margin");
+        for c in glyphs(&rows[r]) {
+            assert!(lit[r][c], "row {r} col {c} unlit");
+        }
+    }
+    assert!((2..6).all(|c| lit[1][c]), "the code's own indent is lit");
+}
+
+/// A table lights its cells' text only: no border glyph, no rule row, no cell padding.
+#[test]
+fn a_drag_over_a_table_lights_only_the_cells_text() {
+    let (rows, lit) = lit_after_dragging_over("| a | bb |\n|---|---|\n| 1 | 22 |\n");
+    assert_eq!(
+        rows[..5],
+        [
+            "┌─────┬─────┐",
+            "│ a   │ bb  │",
+            "├─────┼─────┤",
+            "│ 1   │ 22  │",
+            "└─────┴─────┘"
+        ]
+    );
+    for r in [0, 2, 4] {
+        assert!(lit[r].iter().all(|l| !l), "border row {r} lights a cell");
+    }
+    for r in [1, 3] {
+        let text: Vec<usize> = rows[r]
+            .chars()
+            .enumerate()
+            .filter(|(_, c)| c.is_alphanumeric())
+            .map(|(i, _)| i)
+            .collect();
+        let on: Vec<usize> = (0..40).filter(|&c| lit[r][c]).collect();
+        assert_eq!(on, text, "row {r}: only the cells' text: {:?}", rows[r]);
+    }
 }
 
 /// With colour off the fill would be dropped like every colour, so a selected cell is reverse

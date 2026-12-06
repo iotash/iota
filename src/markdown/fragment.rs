@@ -144,10 +144,10 @@ mod tests {
         );
     }
 
-    /// A code block: a line's own indentation and the block's two-column margin copy; a line
-    /// the layout wrapped glues its rows on, each after the first skipping the margin.
+    /// A code block: its two-column margin is decoration on every row (owner 2026-12-06), a
+    /// line's own indentation is text; a line the layout wrapped glues its rows on.
     #[test]
-    fn a_code_blocks_wrapped_line_glues_under_its_margin() {
+    fn a_code_blocks_margin_is_decoration_and_its_wrapped_line_glues() {
         let mut code = CodeBlock::new("", PLAIN);
         code.push("fn f() {");
         code.push("    let x = 1;");
@@ -156,10 +156,10 @@ mod tests {
         assert_eq!(
             shape(&lines),
             [
-                ("  fn f() {", Start, 0, 0),
-                ("      let ", Start, 0, 0),
+                ("  fn f() {", Start, 2, 0),
+                ("      let ", Start, 2, 0),
                 ("  x = 1;", Glue, 2, 0),
-                ("  }", Start, 0, 0),
+                ("  }", Start, 2, 0),
             ]
         );
     }

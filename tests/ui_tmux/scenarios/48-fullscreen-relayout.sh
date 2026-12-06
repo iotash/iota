@@ -91,7 +91,7 @@ if [ -n "$top" ] && [ -n "$bot" ]; then
     check "the table copies as a pipe table" "$(_buffer | head -4)" "$want_table"
     check "…and none of its box" "$(_buffer | grep -c '[┌┐└┘├┤│─]' | tr -d ' ')" 0
     check "the wrapped item is one line" "$(_buffer | grep -cxF ' 1. listone has text long enough to wrap at sixty columns and then keep going a little' | tr -d ' ')" 1
-    check "the wrapped code line is one line" "$(_buffer | grep -cxE '      let s = "q{70}";' | tr -d ' ')" 1
+    check "the wrapped code line is one line, without the block's margin" "$(_buffer | grep -cxE '    let s = "q{70}";' | tr -d ' ')" 1
 else
     bad "the table or the code block is not on screen at 60 (top=$top bot=$bot)"
 fi
