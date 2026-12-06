@@ -789,20 +789,24 @@ impl<W: Write> Screen<W> {
         let plain = CopyMap::default();
         let cell = |v: usize| u16::try_from(v).unwrap_or(u16::MAX);
         let mut out = Vec::new();
-        let mut list = None;
+        let start = sel.ordered().0;
+        let mut lists: Option<(u64, selection::Lists)> = None;
         for (y, mark) in self.marks.iter().enumerate() {
             let Some((n, line)) = *mark else { continue };
             let cols = lines.get(y).map_or(0, Line::width);
             let Some((from, to)) = sel.span(n, line, cols) else {
                 continue;
             };
-            if list.is_none_or(|(block, _)| block != n) {
-                list = Some((n, self.conv.list_indent(&sel, n, width)));
+            if lists.as_ref().is_none_or(|(block, _)| *block != n) {
+                lists = Some((n, self.conv.lists(&sel, n, width)));
             }
-            let least = list.and_then(|(_, least)| least);
+            let Some((_, of_block)) = &lists else {
+                continue;
+            };
             let map = self.conv.copy_map(n, line, width).unwrap_or(&plain);
+            let at_start = (start.row, start.line) == (n, line);
             out.extend(
-                selection::taken(map, cols, from, to, least)
+                selection::taken(map, cols, from, to, of_block, at_start)
                     .into_iter()
                     .map(|(a, b)| (cell(y), cell(a), cell(b))),
             );

@@ -11,7 +11,7 @@ use crate::markdown::blocks::table::{is_table_line, word_wrap_ansi};
 use crate::markdown::fragment::{Fragment, Source};
 use crate::markdown::inline::{DIM, highlight_inline, is_list_line, split_list_marker};
 use crate::text::ansi::ansi_width;
-use crate::text::line::{Head, Item, Join, Line};
+use crate::text::line::{Head, Item, Join, Line, Row};
 use crate::text::width::str_width;
 
 /// One parsed item of a buffering list block (Go listItem). Parsed by [`ListBlock`];
@@ -213,10 +213,11 @@ pub(crate) fn render_list(items: &[ListItem], loose: bool, color: bool, width: u
         rows.extend(build_list(&items[start..end], top_w, color, width));
         start = end;
     }
-    // Number the items in the order drawn: a first row starts the next one.
+    // Number the items in the order drawn: a first row starts the next one. The list is its
+    // block's first (`list` 0); a quote holding several renumbers them.
     let mut n = 0;
     for item in rows.iter_mut().filter_map(|r| r.copy.item.as_mut()) {
-        if item.head.is_some() {
+        if matches!(item.row, Row::Head(_)) {
             n += 1;
         }
         item.n = n - 1;
@@ -248,9 +249,10 @@ fn markdown_marker(marker: &str) -> String {
 ///
 /// For a copy (copy-joins) the nesting indent, the marker's alignment pad and the hanging indent
 /// are decoration: an item's first row copies from its marker, every row after it from its text,
-/// a wrapped row joining as the wrap says. Every row says which item it is of ([`Item`]), and the
-/// first one the marker it copies with when the copy reaches more than one item (markdown form);
-/// a spacer row between items is `omit`.
+/// a wrapped row joining as the wrap says. Every row says which item it is of ([`Item`]): its
+/// level's indent, the marker it copies with when the copy reaches more than one item (markdown
+/// form), and whether it is the item's first row, a row its first paragraph wrapped onto or a
+/// later paragraph's ([`Row`]); a spacer row between items is `omit`.
 fn build_list(items: &[ListItem], min_width: usize, color: bool, width: usize) -> Vec<Line> {
     let Some(first) = items.first() else {
         return Vec::new();
@@ -298,21 +300,19 @@ fn build_list(items: &[ListItem], min_width: usize, color: bool, width: usize) -
         let pad_w = w.saturating_sub(str_width(&it.marker));
         let pad = " ".repeat(pad_w);
         let marker = markdown_marker(&it.marker);
-        let item = |head: Option<Head>| Item {
+        let item = |row: Row| Item {
+            list: 0,
             n: 0,
-            indent: 2 * it.level
-                + if head.is_some() {
-                    0
-                } else {
-                    str_width(&marker)
-                },
-            head,
+            indent: 2 * it.level,
+            hang: marker.find(' ').map_or(marker.len(), |i| i + 1),
+            marker: marker.clone(),
+            row,
         };
         for (k, line) in it.lines.iter().enumerate() {
             if line.is_empty() && k > 0 {
                 // An intra-item paragraph break (loose list): source, so it copies.
                 let mut blank = Line::new(String::new());
-                blank.copy.item = Some(item(None));
+                blank.copy.item = Some(item(Row::Body));
                 rows.push(blank);
                 continue;
             }
@@ -323,19 +323,18 @@ fn build_list(items: &[ListItem], min_width: usize, color: bool, width: usize) -
                         DIM.render(&format!("{} ", it.marker), color),
                         piece.text
                     );
-                    let mut row = Line::joined(text, Join::Start, pad_w);
-                    row.copy.item = Some(item(Some(Head {
-                        pad: pad_w,
-                        text: w + 1,
-                        marker: marker.clone(),
-                    })));
-                    row
+                    Line::joined(text, Join::Start, pad_w)
                 } else {
                     piece.behind(&indent, w + 1, true)
                 };
-                if row.copy.item.is_none() {
-                    row.copy.item = Some(item(None));
-                }
+                row.copy.item = Some(item(match (k, n) {
+                    (0, 0) => Row::Head(Head {
+                        pad: pad_w,
+                        text: w + 1,
+                    }),
+                    (0, _) => Row::Lead,
+                    _ => Row::Body,
+                }));
                 rows.push(row);
             }
         }

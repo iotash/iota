@@ -72,6 +72,9 @@ impl QuoteBlock {
 struct BufSink {
     out: Arc<Mutex<Vec<Line>>>,
     width: usize,
+    /// The lists kept so far: a child block's lists are numbered after them, so each list of the
+    /// quote keeps its own identity ([`Item::list`](crate::text::line::Item::list)).
+    lists: usize,
 }
 
 impl Sink for BufSink {
@@ -82,7 +85,13 @@ impl Sink for BufSink {
     }
 
     fn write_block(&mut self, block: Fragment) {
-        lock(&self.out).extend(block.laid(self.width));
+        let mut lines = block.laid(self.width);
+        let base = self.lists;
+        for item in lines.iter_mut().filter_map(|l| l.copy.item.as_mut()) {
+            item.list += base;
+            self.lists = self.lists.max(item.list + 1);
+        }
+        lock(&self.out).extend(lines);
     }
 
     fn width(&self) -> usize {
@@ -112,6 +121,7 @@ pub(crate) fn render_quote(body: &[String], width: usize, opts: RenderOptions) -
         Box::new(BufSink {
             out: Arc::clone(&out),
             width: inner,
+            lists: 0,
         }),
         opts,
     );

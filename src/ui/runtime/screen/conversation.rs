@@ -37,7 +37,7 @@ use std::collections::VecDeque;
 use crate::text::ansi::{ansi_width, strip_ansi, wrap_ansi};
 use crate::text::line::{CopyMap, Line};
 use crate::ui::block::{Block, Live, LiveId};
-use crate::ui::render::selection::{self, Selection};
+use crate::ui::render::selection::{self, Lists, Selection};
 use crate::ui::render::theme::{FAINT, RESET};
 use crate::ui::surface::search::{highlight_line, match_ranges};
 
@@ -754,16 +754,18 @@ impl Conversation {
         )
     }
 
-    /// The least indent of the list items of block `n` that `sel` reaches, as laid out at
-    /// `width`, when it reaches two or more ([`selection::list_indent`]: markdown form) — asked of
-    /// the whole block, so the fill agrees with the copy when the drag's first rows are scrolled
-    /// out of view.
-    pub(crate) fn list_indent(&self, sel: &Selection, n: u64, width: usize) -> Option<usize> {
-        let cache = self.rows.get(self.index_of(n)?)?.cache.as_ref()?;
-        if cache.width != width {
-            return None;
-        }
-        selection::list_indent(
+    /// The lists of block `n`, as laid out at `width`, that `sel` reaches two or more items of
+    /// ([`selection::lists`]: markdown form) — asked of the whole block, so the fill agrees with
+    /// the copy when the drag's first rows are scrolled out of view.
+    pub(crate) fn lists(&self, sel: &Selection, n: u64, width: usize) -> Lists {
+        let Some(cache) = self
+            .index_of(n)
+            .and_then(|i| self.rows.get(i)?.cache.as_ref())
+            .filter(|c| c.width == width)
+        else {
+            return Lists::new();
+        };
+        selection::lists(
             sel,
             n,
             cache

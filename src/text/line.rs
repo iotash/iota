@@ -64,20 +64,38 @@ pub struct CopyMap {
 
 /// A list item's row, for a copy that reaches two or more items of its list — which then copies
 /// in markdown form: the marker rewritten, two spaces of indent per level relative to the
-/// shallowest item copied (copy-joins round 3, owner 2026-12-06).
+/// shallowest item of that list copied (copy-joins round 3, copy-list-prefix; owner 2026-12-06).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
+    /// Which list of its block it belongs to — a quote may hold several, and each decides its form
+    /// alone.
+    pub list: usize,
     /// The item's number among its list's items, nested ones included.
     pub n: usize,
-    /// The spaces a row of it opening a line of the copy is indented by in markdown form: two per
-    /// level on its first row, the marker's width more on a line of its own after that.
+    /// Two spaces per level: the indent its first line is written with in markdown form.
     pub indent: usize,
-    /// On the item's first row: what it starts with.
-    pub head: Option<Head>,
+    /// The marker it copies with in markdown form, its space included (`- `, `3. `, `- [ ] `).
+    pub marker: String,
+    /// How far past `indent` a later paragraph of it is written in markdown form: the marker's
+    /// width without a task box (`- ` 2, `10. ` 4) — a markdown list item's continuation indent.
+    pub hang: usize,
+    /// Which of the item's rows this is.
+    pub row: Row,
+}
+
+/// Where in its item a list row is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Row {
+    /// The first row, where the marker is drawn.
+    Head(Head),
+    /// A row the first paragraph wrapped onto.
+    Lead,
+    /// A row of a later paragraph (a loose item's), or the blank before it.
+    Body,
 }
 
 /// An item's first row: where its text starts (the drawn marker in the columns before, from
-/// `skip` on) and the marker it copies with in markdown form (`- `, `3. `, `- [ ] `, `- [x] `).
+/// `skip` on) and the alignment pad before the marker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Head {
     /// The pad that right-aligns its marker among its list's (` 9.` beside `10.`), right before
@@ -85,8 +103,6 @@ pub struct Head {
     pub pad: usize,
     /// The column the item's text starts at.
     pub text: usize,
-    /// The marker it copies with in markdown form, its space included.
-    pub marker: String,
 }
 
 /// A display line: its text (SGR and all) and its [`CopyMap`].
@@ -134,7 +150,11 @@ impl Line {
                 c.to += cols;
             }
         }
-        if let Some(head) = self.copy.item.as_mut().and_then(|i| i.head.as_mut()) {
+        if let Some(Item {
+            row: Row::Head(head),
+            ..
+        }) = &mut self.copy.item
+        {
             head.text += cols;
         }
         self
@@ -186,8 +206,8 @@ pub fn screen_wrap(line: Line, width: usize) -> Vec<Line> {
                     .collect()
             });
             let item = line.copy.item.clone().map(|mut it| {
-                if i > 0 {
-                    it.head = None;
+                if i > 0 && matches!(it.row, Row::Head(_)) {
+                    it.row = Row::Lead;
                 }
                 it
             });

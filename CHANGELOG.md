@@ -17,8 +17,11 @@ All notable changes to iota are recorded here. The same notes, rendered, are at
   be copied. Several items of a list copy as Markdown (`- item`, `3. item`,
   `- [x] item`, nested items two spaces in, no blank lines between items),
   every item with its marker and indent — the first one too when the drag
-  starts in the middle of its text — and that marker and indent highlighted;
-  one item copies as you see it. A table copies as a Markdown table
+  starts in the middle of its text, or on the line its text wrapped onto —
+  and the marker and indent highlighted, except a first item's marker on the
+  line above where the drag started. Each list decides alone: in a quote
+  holding two lists, one item of each copies as you see it. One item of a
+  list copies as you see it. A table copies as a Markdown table
   (`| a | b |` with its header and `|---|` row) that pastes back into a chat
   or a document as a table; a selection inside one cell copies just that
   cell's text.

@@ -1618,6 +1618,11 @@ fn a_drag_from_inside_the_first_items_text_writes_and_lights_its_marker() {
         "indent and marker, then the text"
     );
     assert!(lit[0].is_empty(), "the row above the drag");
+
+    // A task box: written `- [ ] `, lit on the drawn marker's cells, `☐ `.
+    let (copied, lit) = drag_list("- [ ] todo\n- [x] done\n", (0, 3), (1, 39));
+    assert_eq!(copied, "- [ ] odo\n- [x] done");
+    assert_eq!(lit[0], [0, 1, 3, 4, 5]);
 }
 
 /// Starting before the marker changes nothing: the same copy, each prefix column lit once.
@@ -1853,4 +1858,60 @@ fn lend_and_reclaim_write_what_suspend_writes() {
         b"\x1b[?2004l",
         "off the alternate screen: only the modes"
     );
+}
+
+/// A wrapped first item dragged from the row its text wrapped onto: the copy opens there, so the
+/// item's prefix is completed (`- `) and the copy stays a list. The marker is on the row above,
+/// outside the selection, so it is not lit — the one exception to "what is not copied is not
+/// selected"; the hanging indent of the row dragged is not lit either.
+#[test]
+fn a_drag_from_a_wrapped_first_items_second_row_completes_its_prefix() {
+    let md = "- alpha bravo charlie delta echo foxtrot golf hotel india\n- beta\n";
+    let (copied, lit) = drag_list(md, (1, 3), (2, 39));
+    assert_eq!(copied, "- olf hotel india\n- beta");
+    assert!(lit[0].is_empty(), "the row above: the marker is not lit");
+    assert_eq!(
+        lit[1],
+        (3..18).collect::<Vec<_>>(),
+        "the text dragged, no indent"
+    );
+    assert_eq!(lit[2], (0..6).collect::<Vec<_>>());
+}
+
+/// A quote holding two lists: each list decides its form alone. One item of each reached: both as
+/// drawn. Two of the first and one of the second: the first in markdown form, the second as drawn
+/// — in one block.
+#[test]
+fn each_list_of_a_quote_decides_its_own_form() {
+    let md = "> - a\n> - b\n>\n> mid\n>\n> - c\n> - d\n";
+    let (copied, lit) = drag_list(md, (1, 2), (5, 39));
+    assert_eq!(copied, "• b\n\nmid\n\n• c");
+    assert_eq!(lit[1], [2, 3, 4]);
+    assert_eq!(lit[5], [2, 3, 4]);
+
+    let (copied, lit) = drag_list(md, (0, 4), (5, 39));
+    assert_eq!(
+        copied, "- a\n- b\n\nmid\n\n• c",
+        "one list markdown, the other as drawn"
+    );
+    assert_eq!(
+        lit[0],
+        [2, 3, 4],
+        "the marker completed and lit, the bar not"
+    );
+    assert_eq!(lit[5], [2, 3, 4]);
+}
+
+/// A loose item's second paragraph in markdown form is written two spaces in — it needs them to
+/// stay in the item — and those two columns are lit: the fill lights what the copy writes.
+#[test]
+fn a_loose_items_second_paragraph_lights_the_indent_it_writes() {
+    let (copied, lit) = drag_list("- one\n\n  more\n- two\n", (0, 0), (4, 39));
+    assert_eq!(copied, "- one\n\n  more\n- two");
+    assert_eq!(
+        lit[2],
+        (0..6).collect::<Vec<_>>(),
+        "the two spaces written, then the text"
+    );
+    assert!(lit[3].is_empty(), "the spacer row");
 }

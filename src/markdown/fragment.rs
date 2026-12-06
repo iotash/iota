@@ -90,6 +90,7 @@ mod tests {
     use crate::markdown::{CodeTheme, RenderOptions};
     use crate::text::line::Join::{self, Glue, Space, Start};
     use crate::text::line::Line;
+    use crate::text::line::Row;
 
     const PLAIN: RenderOptions = RenderOptions {
         color: false,
@@ -131,18 +132,22 @@ mod tests {
                 (
                     it.n,
                     it.indent,
-                    it.head.as_ref().map(|h| (h.text, h.marker.as_str())),
+                    it.marker.as_str(),
+                    match &it.row {
+                        Row::Head(h) => Some(h.text),
+                        _ => None,
+                    },
                 )
             })
             .collect();
         assert_eq!(
             items,
             [
-                (0, 0, Some((2, "- "))),
-                (0, 2, None),
-                (1, 2, Some((4, "- "))),
-                (1, 4, None),
-                (2, 0, Some((2, "- "))),
+                (0, 0, "- ", Some(2)),
+                (0, 0, "- ", None),
+                (1, 2, "- ", Some(4)),
+                (1, 2, "- ", None),
+                (2, 0, "- ", Some(2)),
             ]
         );
     }
