@@ -105,8 +105,9 @@ mod tests {
     }
 
     /// A list item the layout wrapped: the bullet's row starts the line, the wrapped rows join it
-    /// with a space and skip the hanging indent; a nested item's indent is the nesting and copies,
-    /// its own wrapped row skips both indents.
+    /// with a space and skip the hanging indent; a nested item's indent is decoration too (the
+    /// nesting is copied as markdown, from its level), its own wrapped row skips both indents.
+    /// Every row says its item; a first row its markdown marker and where its text starts.
     #[test]
     fn a_lists_rows_say_their_joins_and_their_indent() {
         let mut list = ListBlock::open("- a very long item that continues here");
@@ -118,9 +119,30 @@ mod tests {
             [
                 ("• a very long item that", Start, 0, 0),
                 ("  continues here", Space, 2, 0),
-                ("  • nested item long", Start, 0, 0),
+                ("  • nested item long", Start, 2, 0),
                 ("    enough", Space, 4, 0),
                 ("• short", Start, 0, 0),
+            ]
+        );
+        let items: Vec<_> = lines
+            .iter()
+            .map(|l| {
+                let it = l.copy.item.as_ref().unwrap();
+                (
+                    it.n,
+                    it.indent,
+                    it.head.as_ref().map(|h| (h.text, h.marker.as_str())),
+                )
+            })
+            .collect();
+        assert_eq!(
+            items,
+            [
+                (0, 0, Some((2, "- "))),
+                (0, 2, None),
+                (1, 2, Some((4, "- "))),
+                (1, 4, None),
+                (2, 0, Some((2, "- "))),
             ]
         );
     }

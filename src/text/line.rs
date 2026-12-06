@@ -55,6 +55,35 @@ pub struct CopyMap {
     pub pad: usize,
     /// On every line of a table — empty on a border — the cells it shows; `None` elsewhere.
     pub cells: Option<Vec<Cell>>,
+    /// A row drawn for spacing alone (a loose list's blank between items): it copies nothing and
+    /// is never lit.
+    pub omit: bool,
+    /// On a list item's rows: which item, and how it copies in markdown form.
+    pub item: Option<Item>,
+}
+
+/// A list item's row, for a copy that reaches two or more items of its list — which then copies
+/// in markdown form: the marker rewritten, two spaces of indent per level relative to the
+/// shallowest item copied (copy-joins round 3, owner 2026-12-06).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    /// The item's number among its list's items, nested ones included.
+    pub n: usize,
+    /// The spaces a row of it opening a line of the copy is indented by in markdown form: two per
+    /// level on its first row, the marker's width more on a line of its own after that.
+    pub indent: usize,
+    /// On the item's first row: what it starts with.
+    pub head: Option<Head>,
+}
+
+/// An item's first row: where its text starts (the drawn marker in the columns before, from
+/// `skip` on) and the marker it copies with in markdown form (`- `, `3. `, `- [ ] `, `- [x] `).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Head {
+    /// The column the item's text starts at.
+    pub text: usize,
+    /// The marker it copies with in markdown form, its space included.
+    pub marker: String,
 }
 
 /// A display line: its text (SGR and all) and its [`CopyMap`].
@@ -101,6 +130,9 @@ impl Line {
                 c.from += cols;
                 c.to += cols;
             }
+        }
+        if let Some(head) = self.copy.item.as_mut().and_then(|i| i.head.as_mut()) {
+            head.text += cols;
         }
         self
     }
@@ -150,6 +182,12 @@ pub fn screen_wrap(line: Line, width: usize) -> Vec<Line> {
                     })
                     .collect()
             });
+            let item = line.copy.item.clone().map(|mut it| {
+                if i > 0 {
+                    it.head = None;
+                }
+                it
+            });
             Line {
                 text,
                 copy: CopyMap {
@@ -157,6 +195,8 @@ pub fn screen_wrap(line: Line, width: usize) -> Vec<Line> {
                     skip: line.copy.skip.min(b).saturating_sub(a),
                     pad: b.saturating_sub(pad_from.max(a)),
                     cells,
+                    omit: line.copy.omit,
+                    item,
                 },
             }
         })

@@ -95,15 +95,29 @@ impl Selection {
 /// The text a selection copies. `lines_of(block)` is the plain (SGR-stripped) display lines of a
 /// block at the width the selection was made at, each with what a copy reads off it, `None` once
 /// the block is gone. Each block starts a line of its own; a run of a table's lines copies as the
-/// table ([`Copy::table`]), every other line as [`Copy::line`] says.
+/// table ([`Copy::table`]), a spacer row as nothing, every other line as [`Copy::line`] says. A
+/// block whose list items the selection reaches two or more of copies them in markdown form
+/// ([`Copy::dedent`]).
 pub(crate) fn text(sel: &Selection, mut lines_of: impl FnMut(u64) -> Option<Vec<Line>>) -> String {
     let (start, end) = sel.ordered();
     let mut out = Copy::default();
     for row in start.row..=end.row {
         let Some(lines) = lines_of(row) else { continue };
         out.open = false;
+        let first = out.lines.len();
+        let reached: BTreeSet<usize> = lines
+            .iter()
+            .enumerate()
+            .filter(|(i, l)| !l.copy.omit && sel.span(row, *i, str_width(&l.text)).is_some())
+            .filter_map(|(_, l)| l.copy.item.as_ref().map(|it| it.n))
+            .collect();
+        out.markdown = reached.len() > 1;
         let mut i = 0;
         while i < lines.len() {
+            if lines[i].copy.omit {
+                i += 1;
+                continue;
+            }
             if lines[i].copy.cells.is_some() {
                 let j = (i..lines.len())
                     .find(|&k| lines[k].copy.cells.is_none())
@@ -117,16 +131,21 @@ pub(crate) fn text(sel: &Selection, mut lines_of: impl FnMut(u64) -> Option<Vec<
             }
             i += 1;
         }
+        out.dedent(first);
     }
     let out: Vec<&str> = out.lines.iter().map(|l| l.trim_end()).collect();
     out.join("\n")
 }
 
-/// A copy being built: its lines, and whether the last one may still be joined onto.
+/// A copy being built: its lines, each with its indent in markdown form when it opens a list
+/// item's line; whether the last one may still be joined onto; whether the block being copied
+/// copies its list in markdown form.
 #[derive(Default)]
 struct Copy {
     lines: Vec<String>,
+    indents: Vec<Option<usize>>,
     open: bool,
+    markdown: bool,
 }
 
 impl Copy {
@@ -134,10 +153,23 @@ impl Copy {
     /// the end): a `Start` (or the first line taken) opens a line of the copy; a `Space` joins the
     /// last one with exactly one space, its own leading blanks (a hanging indent) dropped and the
     /// last one's trailing blanks (a padded row's) trimmed; a `Glue` is appended verbatim.
+    ///
+    /// In markdown form a list item's row that opens a line from its start — the whole marker
+    /// selected — carries its indent, and an item's first row is written with its markdown marker
+    /// in place of the drawn one.
     fn line(&mut self, line: &Line, from: usize, to: usize) {
         let join = line.copy.join;
         let (a, b) = line_cols(&line.copy, str_width(&line.text), from, to);
-        let piece = slice_cols(&line.text, a, b);
+        let mut piece = slice_cols(&line.text, a, b);
+        let mut indent = None;
+        if let Some(item) = line.copy.item.as_ref().filter(|_| self.markdown)
+            && from <= line.copy.skip
+        {
+            indent = Some(item.indent);
+            if let Some(head) = &item.head {
+                piece = format!("{}{}", head.marker, slice_cols(&line.text, head.text, b));
+            }
+        }
         let last = match self.lines.last_mut() {
             Some(last) if self.open && join != Join::Start => last,
             _ => {
@@ -146,7 +178,7 @@ impl Copy {
                 } else {
                     &piece
                 };
-                self.lines.push(piece.to_owned());
+                self.push(piece.to_owned(), indent);
                 self.open = true;
                 return;
             }
@@ -206,7 +238,9 @@ impl Copy {
         self.open = false;
         if cells.len() <= 1 {
             for segs in cells.into_values() {
-                self.lines.extend(segs.iter().map(|s| s.trim().to_owned()));
+                for seg in segs {
+                    self.push(seg.trim().to_owned(), None);
+                }
             }
             return;
         }
@@ -222,21 +256,47 @@ impl Copy {
             let cells: Vec<String> = (0..cols).map(|c| cell(r, c)).collect();
             format!("| {} |", cells.join(" | "))
         };
-        self.lines.push(row_of(0));
-        self.lines
-            .push(format!("|{}|", vec!["---"; cols].join("|")));
+        self.push(row_of(0), None);
+        self.push(format!("|{}|", vec!["---"; cols].join("|")), None);
         let rows: BTreeSet<usize> = cells.keys().map(|&(r, _)| r).filter(|&r| r > 0).collect();
-        self.lines.extend(rows.into_iter().map(row_of));
+        for r in rows {
+            self.push(row_of(r), None);
+        }
+    }
+
+    /// A line of the copy, with its indent in markdown form.
+    fn push(&mut self, line: String, indent: Option<usize>) {
+        self.lines.push(line);
+        self.indents.push(indent);
+    }
+
+    /// The block's lines from `first` on, those that open a list item's line indented by their
+    /// indent less the least of them (Codex CLI's `dedent`): the shallowest item copied starts at
+    /// column 0, each level below it two spaces in. Spaces only, never a tab.
+    fn dedent(&mut self, first: usize) {
+        let open: Vec<(usize, usize)> = (first..self.lines.len())
+            .filter(|&i| !self.lines[i].trim().is_empty())
+            .filter_map(|i| Some((i, self.indents[i]?)))
+            .collect();
+        let Some(least) = open.iter().map(|&(_, d)| d).min() else {
+            return;
+        };
+        for (i, d) in open {
+            self.lines[i].insert_str(0, &" ".repeat(d - least));
+        }
     }
 }
 
 /// The columns of a display line `cols` wide that the selection's span `[from, to)` on it TAKES
 /// — the ONE rule for what is copied and what is painted as selected (owner 2026-12-06: what is
 /// not copied is not selected): off a table, the span less the line's decoration (`skip` at the
-/// start, `pad` at the end); on a table's line, the span within each cell's text area (its
-/// padding, its borders and a border line's every column left out). A blank line's one cell is
-/// taken, so a selected blank line shows.
+/// start, `pad` at the end; a list marker whole or not at all); on a table's line, the span within
+/// each cell's text area (its padding, its borders and a border line's every column left out); on
+/// a spacer row nothing. A blank line's one cell is taken, so a selected blank line shows.
 pub(crate) fn taken(copy: &CopyMap, cols: usize, from: usize, to: usize) -> Vec<(usize, usize)> {
+    if copy.omit {
+        return Vec::new();
+    }
     match &copy.cells {
         Some(cells) => cells
             .iter()
@@ -251,9 +311,15 @@ pub(crate) fn taken(copy: &CopyMap, cols: usize, from: usize, to: usize) -> Vec<
     }
 }
 
-/// The span `[from, to)` on a line `cols` wide, less its decoration (empty when `from >= to`).
+/// The span `[from, to)` on a line `cols` wide, less its decoration (empty when `from >= to`); on
+/// a list item's first row a span starting inside the marker starts at the text — a marker is
+/// copied whole or not at all.
 fn line_cols(copy: &CopyMap, cols: usize, from: usize, to: usize) -> (usize, usize) {
-    (from.max(copy.skip), to.min(cols.saturating_sub(copy.pad)))
+    let start = match copy.item.as_ref().and_then(|i| i.head.as_ref()) {
+        Some(head) if from > copy.skip => from.max(head.text),
+        _ => from.max(copy.skip),
+    };
+    (start, to.min(cols.saturating_sub(copy.pad)))
 }
 
 /// The span `[from, to)` within cell `c`'s text: its area less its padding.
@@ -759,6 +825,111 @@ mod tests {
             copy_of(&blocks, (0, 0, 7), (n, 0, 4)),
             "the table\n\n| name | what it does |\n|---|---|\n| region | stages the rows a preview replaces |\n| conversation | holds every committed block |\n\nafter"
         );
+    }
+
+    /// The whole of block 0 of `md` at `width`.
+    fn whole_list(md: &str, width: usize) -> String {
+        whole(&reply(md, width), 0, width)
+    }
+
+    /// Display line `line` of block 0 of `md` at 40 columns, from column `from` to its end.
+    fn from_col(md: &str, line: usize, from: usize) -> String {
+        let blocks = reply(md, 40);
+        copy_of(&blocks, (0, line, from), (0, line, 40))
+    }
+
+    /// Rule 1: two or more items copy in markdown form — `•` as `- `, a number as written, a task
+    /// box as `- [ ]` / `- [x]`; one item alone copies as drawn (owner's revision).
+    #[test]
+    fn a_list_reaching_two_items_copies_its_markers_as_markdown() {
+        let tight = "- alpha\n- beta\n- gamma\n";
+        assert_eq!(whole_list(tight, 40), "- alpha\n- beta\n- gamma");
+        assert_eq!(from_col(tight, 1, 0), "• beta", "one item alone: as drawn");
+        assert_eq!(whole_list("3. three\n4. four\n", 40), "3. three\n4. four");
+        assert_eq!(
+            whole_list("- [ ] todo\n- [x] done\n", 40),
+            "- [ ] todo\n- [x] done"
+        );
+        assert_eq!(from_col("- [x] done\n", 0, 0), "☑ done");
+        // Two items, the first from its second word: no prefix there, the second's kept.
+        let blocks = reply(tight, 40);
+        assert_eq!(copy_of(&blocks, (0, 0, 3), (0, 1, 40)), "lpha\n- beta");
+    }
+
+    /// Rule 2: one `\n` between items, loose or tight — the spacer row copies nothing; a blank
+    /// line only where an item has a second paragraph (it is source).
+    #[test]
+    fn a_loose_lists_spacer_rows_copy_nothing() {
+        assert_eq!(
+            whole_list("- alpha\n\n- beta\n\n- gamma\n", 40),
+            "- alpha\n- beta\n- gamma"
+        );
+        assert_eq!(
+            whole_list("- alpha\n\n  second paragraph\n- beta\n", 40),
+            "- alpha\n\n  second paragraph\n- beta"
+        );
+    }
+
+    /// Rule 3: a wrapped item is one line, its hanging indent dropped — in either form.
+    #[test]
+    fn a_wrapped_item_copies_as_one_line() {
+        let md = "- a very long item that wraps under its bullet\n- b\n";
+        let blocks = reply(md, 20);
+        assert!(blocks[0].len() > 3, "it wraps at 20");
+        assert_eq!(
+            whole(&blocks, 0, 20),
+            "- a very long item that wraps under its bullet\n- b"
+        );
+        let last = blocks[0].len() - 2;
+        assert_eq!(
+            copy_of(&blocks, (0, 0, 0), (0, last, 20)),
+            "• a very long item that wraps under its bullet"
+        );
+    }
+
+    /// Rule 4: nesting is two spaces per level relative to the shallowest item copied; only the
+    /// inner item alone copies as drawn, without the indent it is drawn at.
+    #[test]
+    fn a_nested_list_copies_relative_to_its_shallowest_item() {
+        let md = "- outer\n  - inner\n    - deepest\n- two\n";
+        assert_eq!(
+            whole_list(md, 40),
+            "- outer\n  - inner\n    - deepest\n- two"
+        );
+        assert_eq!(
+            from_col(md, 1, 0),
+            "• inner",
+            "the inner item alone: as drawn"
+        );
+        let blocks = reply(md, 40);
+        assert_eq!(
+            copy_of(&blocks, (0, 1, 0), (0, 2, 40)),
+            "- inner\n  - deepest",
+            "dedented to the shallowest item copied"
+        );
+        assert_eq!(
+            copy_of(&blocks, (0, 1, 0), (0, 3, 40)),
+            "  - inner\n    - deepest\n- two"
+        );
+    }
+
+    /// A selection starting inside a marker writes no prefix for that item — a marker is copied
+    /// whole or not at all — and the fill agrees ([`taken`] starts at the text).
+    #[test]
+    fn a_selection_starting_inside_a_marker_writes_no_prefix() {
+        let md = "9. nine\n10. ten\n11. eleven\n";
+        let blocks = reply(md, 40);
+        assert_eq!(blocks[0][1].text, "10. ten");
+        assert_eq!(copy_of(&blocks, (0, 1, 1), (0, 2, 40)), "ten\n11. eleven");
+        assert_eq!(
+            from_col(md, 1, 1),
+            "ten",
+            "one item: the text after the marker"
+        );
+        assert_eq!(taken(&blocks[0][1].copy, 7, 1, 7), [(4, 7)]);
+        assert_eq!(taken(&blocks[0][1].copy, 7, 0, 7), [(0, 7)]);
+        // The alignment pad before ` 9.` is decoration: not taken.
+        assert_eq!(taken(&blocks[0][0].copy, 7, 0, 7), [(1, 7)]);
     }
 
     /// No lines at all: the first line, never an index past the end.

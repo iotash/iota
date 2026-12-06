@@ -1628,6 +1628,20 @@ fn a_drag_over_a_code_block_lights_no_margin() {
     assert!((2..6).all(|c| lit[1][c]), "the code's own indent is lit");
 }
 
+/// A loose list's spacer row copies nothing, so a drag over it lights nothing there; the items'
+/// markers and text are lit.
+#[test]
+fn a_drag_over_a_loose_list_lights_no_spacer_row() {
+    let (rows, lit) = lit_after_dragging_over("- alpha\n\n- beta\n");
+    assert_eq!(rows[..3], ["• alpha", "", "• beta"]);
+    assert!(lit[1].iter().all(|l| !l), "the spacer row lights nothing");
+    for r in [0, 2] {
+        for c in glyphs(&rows[r]) {
+            assert!(lit[r][c], "row {r} col {c} unlit");
+        }
+    }
+}
+
 /// A table lights its cells' text only: no border glyph, no rule row, no cell padding.
 #[test]
 fn a_drag_over_a_table_lights_only_the_cells_text() {

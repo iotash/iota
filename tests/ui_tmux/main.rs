@@ -90,6 +90,7 @@
 //! | `58-composer-editor.sh` | composer-editor-flow | — (Ctrl+G with stub editors as `editor:`: one that appends a line — handed the draft and one newline, the draft back with the line under it, `draft updated`, the draft file gone; one that exits 1 — the draft as it was, `editor exited with status 1 — draft unchanged`; one that empties the file — the draft cleared, `draft cleared`; one that holds the terminal while the pane is resized — the main screen its meanwhile, the frame back at the new width with the edited draft, which submits; a command that is not there — a `⚠` line naming it, the draft kept, the alternate screen never left; an editor that stops its process group as vim's Ctrl+Z does — iota stopped with it, the shell's, and `fg` bringing the edited draft back) |
 //! | `59-composer-editor-picker.sh` | composer-editor-picker | — (no `editor:` in a fresh HOME, `$EDITOR` a stub: Ctrl+G opens the `Editor` list below the composer, the environment's row first and preselected, `Other…` last; `Other…` naming a missing command — a `⚠` line and the list back on `Other…`, nothing written; the environment's row — the draft edited and `~/.iota.yaml` holding `editor: stub-ed`, its other lines kept; the second Ctrl+G runs the editor with no list) |
 //! | `60-copy-joins.sh` | copy-joins | — (the `relayout` reply at 60 columns: a drag from the first item's number to the end of the row its text wraps onto, released, puts `1. listone has text … a little` on the clipboard as one line — the wrap's space back, the hanging indent gone) |
+//! | `61-copy-list.sh` | copy-joins round 3 | — (the `lists` reply at 60 columns, a loose bullet list with a wrapped item and a nested one: a drag over all its items copies `- ` lines, one `\n` between items, the spacer rows nothing, the wrapped item one line, the nested item two spaces in, no tab) |
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -817,6 +818,12 @@ fn tmux_composer_editor_picker() {
 #[test]
 fn tmux_copy_joins() {
     run_scenario("60-copy-joins.sh");
+}
+
+/// copy-joins round 3: a drag over several list items reaches the clipboard as markdown lines.
+#[test]
+fn tmux_copy_list() {
+    run_scenario("61-copy-list.sh");
 }
 
 /// M2 (tui-plan §7) — a measurement, not a check: the bytes the tmux iota runs in sends to its own

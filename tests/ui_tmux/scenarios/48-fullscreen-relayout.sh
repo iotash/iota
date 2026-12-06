@@ -90,7 +90,8 @@ if [ -n "$top" ] && [ -n "$bot" ]; then
     want_table="$(printf '%s\n' '| name | what it does |' '|---|---|' '| region | stages the rows a preview replaces, in the frame above the composer |' '| conversation | holds every committed block and lays each one out at the width |')"
     check "the table copies as a pipe table" "$(_buffer | head -4)" "$want_table"
     check "…and none of its box" "$(_buffer | grep -c '[┌┐└┘├┤│─]' | tr -d ' ')" 0
-    check "the wrapped item is one line" "$(_buffer | grep -cxF ' 1. listone has text long enough to wrap at sixty columns and then keep going a little' | tr -d ' ')" 1
+    check "the wrapped item is one line, in markdown form" "$(_buffer | grep -cxF '1. listone has text long enough to wrap at sixty columns and then keep going a little' | tr -d ' ')" 1
+    check "the nested item is two spaces in, as \`- \`" "$(_buffer | grep -cxF '  - nestedbullet also long enough to wrap when the screen is sixty columns wide' | tr -d ' ')" 1
     check "the wrapped code line is one line, without the block's margin" "$(_buffer | grep -cxE '    let s = "q{70}";' | tr -d ' ')" 1
 else
     bad "the table or the code block is not on screen at 60 (top=$top bot=$bot)"

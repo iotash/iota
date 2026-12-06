@@ -138,6 +138,7 @@ pub(crate) fn render_quote(body: &[String], width: usize, opts: RenderOptions) -
             if let Some(first) = pieces.first_mut() {
                 first.copy.join = line.copy.join;
                 first.copy.skip = line.copy.skip;
+                first.copy.item.clone_from(&line.copy.item);
             }
             pieces
         } else {

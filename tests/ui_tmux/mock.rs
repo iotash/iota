@@ -22,6 +22,7 @@
 //! | `blocks`      | [`blocks_doc`]: a 40-line document with a code block, a table and a list, one line per delta |
 //! | `grow N hold@K:TAG thold@J:TAG2` | [`grow_line`]: an `N`-line fenced code block, then an `N`-row table, one line per delta — held after code line `K` and after table row `J` until each tag is released |
 //! | `emoji`       | [`EMOJI`]: a table whose cells carry emoji, flag sequences and VS16 characters |
+//! | `lists`       | [`LISTS`]: a loose bullet list with a long item and a nested one, framed by markers |
 //! | `relayout`    | [`RELAYOUT`]: the owner's five elements, each wide enough to need a new layout at 60 columns and room to spread at 160 |
 //! | `run:<cmd>`   | ONE `shell` tool call, `{"command": <cmd>, "background": true}`, `finish_reason: tool_calls` |
 //! | `runfg:<cmd>` | the same call in the foreground (no `background` key)          |
@@ -170,6 +171,10 @@ fn grow_line(i: usize) -> String {
 /// code block with one long line (a run of `q`), a quote with a long paragraph — each block's
 /// first word a marker the scenario finds it by — then `RELAYOUTEND`.
 const RELAYOUT: &str = "RELAYOUTSTART\n\n| name | what it does |\n|---|---|\n| region | stages the rows a preview replaces, in the frame above the composer |\n| conversation | holds every committed block and lays each one out at the width |\n\nLISTHEAD\n\n1. listone has text long enough to wrap at sixty columns and then keep going a little\n2. listtwo\n   - nestedbullet also long enough to wrap when the screen is sixty columns wide\n10. listten\n\n```\nfn main() {\n    let s = \"qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\";\n}\n```\n\n> quotehead is a quoted paragraph long enough to wrap at sixty columns, so its bar is drawn on every row it wraps onto\n\nRELAYOUTEND\n";
+
+/// The `lists` document (copy-joins round 3, scenario 61): a LOOSE bullet list — a spacer row
+/// between its items — whose second item wraps at 60 columns and holds a nested item.
+const LISTS: &str = "LISTSTART\n\n- alpha\n\n- beta has text long enough to wrap at sixty columns and keep going\n  - nested gamma\n\n- delta\n\nLISTEND\n";
 
 /// The `emoji` document: a table whose cells carry a plain emoji, a flag sequence (two regional
 /// indicators), a VS16 character (a text-presentation base plus U+FE0F) and a skin-tone modifier —
@@ -490,6 +495,8 @@ fn stream_reply(sock: &mut TcpStream, prompt: &str, after_tool: bool) -> std::io
         content(sock, "\nGROWEND\n")?;
     } else if prompt.starts_with("emoji") {
         content(sock, EMOJI)?;
+    } else if prompt.starts_with("lists") {
+        content(sock, LISTS)?;
     } else if prompt.starts_with("relayout") {
         for chunk in chunks(RELAYOUT, 40) {
             content(sock, &chunk)?;

@@ -11,7 +11,7 @@ use crate::markdown::blocks::table::{is_table_line, word_wrap_ansi};
 use crate::markdown::fragment::{Fragment, Source};
 use crate::markdown::inline::{DIM, highlight_inline, is_list_line, split_list_marker};
 use crate::text::ansi::ansi_width;
-use crate::text::line::Line;
+use crate::text::line::{Head, Item, Join, Line};
 use crate::text::width::str_width;
 
 /// One parsed item of a buffering list block (Go listItem). Parsed by [`ListBlock`];
@@ -206,12 +206,34 @@ pub(crate) fn render_list(items: &[ListItem], loose: bool, color: bool, width: u
             end += 1;
         }
         if loose && start > 0 {
-            rows.push(Line::new(String::new()));
+            let mut spacer = Line::new(String::new());
+            spacer.copy.omit = true;
+            rows.push(spacer);
         }
         rows.extend(build_list(&items[start..end], top_w, color, width));
         start = end;
     }
+    // Number the items in the order drawn: a first row starts the next one.
+    let mut n = 0;
+    for item in rows.iter_mut().filter_map(|r| r.copy.item.as_mut()) {
+        if item.head.is_some() {
+            n += 1;
+        }
+        item.n = n - 1;
+    }
     rows
+}
+
+/// The marker an item copies with in markdown form: a bullet `- `, a task box `- [ ] ` or
+/// `- [x] `, an ordered number as written. Never `•`: pasted into a rich-text field, `• ` lines
+/// turn into the field's own list (macOS stores it as `\t•\tx`); `- ` does not.
+fn markdown_marker(marker: &str) -> String {
+    match marker {
+        "•" => "- ".to_owned(),
+        "☐" => "- [ ] ".to_owned(),
+        "☑" => "- [x] ".to_owned(),
+        n => format!("{n} "),
+    }
 }
 
 /// buildList twin (markdown.go:1213-1254): one run of items whose first entry sets
@@ -224,9 +246,11 @@ pub(crate) fn render_list(items: &[ListItem], loose: bool, color: bool, width: u
 /// with the item text — and so do the rows an item's text wraps onto at `width` (a sublist
 /// is laid out in the `width − (w + 1)` its parent's indent leaves it).
 ///
-/// For a copy (copy-joins) the hanging indent is decoration: every row after an item's first
-/// skips it, a wrapped row joining as the wrap says; a sublist's indent stays on its items' first
-/// rows (it is the nesting).
+/// For a copy (copy-joins) the nesting indent, the marker's alignment pad and the hanging indent
+/// are decoration: an item's first row copies from its marker, every row after it from its text,
+/// a wrapped row joining as the wrap says. Every row says which item it is of ([`Item`]), and the
+/// first one the marker it copies with when the copy reaches more than one item (markdown form);
+/// a spacer row between items is `omit`.
 fn build_list(items: &[ListItem], min_width: usize, color: bool, width: usize) -> Vec<Line> {
     let Some(first) = items.first() else {
         return Vec::new();
@@ -264,29 +288,54 @@ fn build_list(items: &[ListItem], min_width: usize, color: bool, width: usize) -
                 rows.push(if r.text.is_empty() {
                     r
                 } else {
-                    r.behind(&indent, w + 1, false)
+                    r.behind(&indent, w + 1, true)
                 });
             }
             i = j;
             continue;
         }
         let it = &items[i];
-        let pad = " ".repeat(w.saturating_sub(str_width(&it.marker)));
+        let pad_w = w.saturating_sub(str_width(&it.marker));
+        let pad = " ".repeat(pad_w);
+        let marker = markdown_marker(&it.marker);
+        let item = |head: Option<Head>| Item {
+            n: 0,
+            indent: 2 * it.level
+                + if head.is_some() {
+                    0
+                } else {
+                    str_width(&marker)
+                },
+            head,
+        };
         for (k, line) in it.lines.iter().enumerate() {
             if line.is_empty() && k > 0 {
-                rows.push(Line::new(String::new())); // intra-item paragraph break (loose list)
+                // An intra-item paragraph break (loose list): source, so it copies.
+                let mut blank = Line::new(String::new());
+                blank.copy.item = Some(item(None));
+                rows.push(blank);
                 continue;
             }
             for (n, piece) in wrap(line).into_iter().enumerate() {
-                if k == 0 && n == 0 {
-                    rows.push(Line::new(format!(
+                let mut row = if k == 0 && n == 0 {
+                    let text = format!(
                         "{pad}{}{}",
                         DIM.render(&format!("{} ", it.marker), color),
                         piece.text
-                    )));
+                    );
+                    let mut row = Line::joined(text, Join::Start, pad_w);
+                    row.copy.item = Some(item(Some(Head {
+                        text: w + 1,
+                        marker: marker.clone(),
+                    })));
+                    row
                 } else {
-                    rows.push(piece.behind(&indent, w + 1, true));
+                    piece.behind(&indent, w + 1, true)
+                };
+                if row.copy.item.is_none() {
+                    row.copy.item = Some(item(None));
                 }
+                rows.push(row);
             }
         }
         i += 1;
