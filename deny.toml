@@ -93,7 +93,6 @@ skip = [
   { crate = "getrandom:<0.4", reason = "rand_core 0.9 and tempfile are on 0.3; uuid (under rmcp) and cc's jobserver on 0.4" },
   { crate = "hashbrown:<0.17", reason = "kasuari (under ratatui-core) is on 0.16; indexmap on 0.17" },
   { crate = "miniz_oxide:<0.9", reason = "png reaches 0.8 directly and 0.9 through flate2" },
-  { crate = "process-wrap:<10", reason = "rmcp's stdio transport pins 9; the Windows job object needs 10 (Cargo.toml)" },
   { crate = "syn:<3", reason = "derive_more, strum, tracing-attributes and the icu derives are on 2; serde, clap, thiserror and tokio on 3" },
 ]
 skip-tree = []
