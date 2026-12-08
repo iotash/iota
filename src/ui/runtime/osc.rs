@@ -112,9 +112,10 @@ fn detect_dark() -> io::Result<bool> {
 /// cannot be entered, or nothing answers in time — and, before any of it, when this process is not
 /// the terminal's foreground process group: raw mode is a `tcsetattr`, which stops a background
 /// process with `SIGTTOU` — an iota the user put in the background (`&`, `bg`). A shell-tool child
-/// never gets this far: it runs in a session of its own and cannot open `/dev/tty` (X-122). Shared by the OSC 11 background detect and the
-/// program-status probe (`host::program_status::probe_tty`): both run before any event loop claims the input, one
-/// after the other. It is never run once the loop has the terminal: it reads the tty itself, and a
+/// never gets this far: it runs in a session of its own and cannot open `/dev/tty` (X-122).
+/// Shared by the OSC 11 background detect and the program-status probe
+/// (`host::program_status::probe_tty`): both run before any event loop claims the input, one after
+/// the other. It is never run once the loop has the terminal: it reads the tty itself, and a
 /// key typed before the reply would be read here and lost (`super::requery` asks without reading).
 ///
 /// The terminal is `/dev/tty`, opened read+write: the query goes out on it and the reply comes
