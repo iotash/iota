@@ -3,6 +3,22 @@
 All notable changes to iota are recorded here. The same notes, rendered, are at
 <https://iota.sh/changelog>.
 
+## Unreleased
+
+### Changed
+
+- **The status row fits a narrow terminal instead of losing its right
+  end.** On a phone-wide terminal the row used to be cut from the right,
+  so a turn in progress showed only a spinner glyph at 60 columns and
+  nothing at all at 46 or fewer. The order stays the same, but when the
+  whole row does not fit, segments take shorter forms and the least
+  important give way first: the `(ESC to cancel)` hint, the cache share
+  and the context window, then the token totals, the job's command, the
+  busy detail, the label down to its first word and the model name. The
+  spinner, the elapsed time, the context percentage and `debug` always
+  stay. At 40 columns a turn reads `deepseek-flash · 1% · ⠋ Waiting 1m 2s`.
+  A row that fits is unchanged.
+
 ## 0.15.1 - 2026-12-08
 
 ### Fixed

@@ -315,6 +315,19 @@ they are listed here because the *look* of them is what a user reports.
 - [x] 自动化：scenario 10 **6.5 Oversized paste.** Paste a file larger than the screen. The composer shows a
       one-row `[#1 … N lines]` tag; the submitted transcript echo stops at 20 lines with a
       `… +N more lines` row; the model receives the whole thing.
+- [x] 自动化：scenario 34 F **6.6 The status row on a phone-wide terminal** (status-bar-abbrev,
+      owner 2026-12-08). At 40 columns, during a turn, the status row still says the turn is
+      running — the spinner and the clock — and shows the context percentage, in today's order
+      (model · tokens · context · debug · busy · jobs): `deepseek-flash · 1% · ⠋ Waiting 1m 2s`,
+      `71% · debug · ⠋ Running 12m 40s · 2 jobs`. What gives way, least important first:
+      `(ESC to cancel)`, `(N% cached)`, the context's ` / 1m`, the token totals, the job's command,
+      the busy detail, the label to its first word, the model to eight columns (`deepsee…`), the
+      jobs to `b1 1m 12s` / `3 jobs`, and only while busy the model, the label and the jobs. A row
+      that fits is exactly the wide row. Drag 80 → 40 → 80 mid-turn: the full row comes back with
+      nothing of the narrow one left. *(Pinned: `frame::tests::{the_status_row_at_each_width,
+      the_status_row_ladder_laws}` at {120, 80, 60, 46, 40, 30, 28, 20} and over 4..=200,
+      `vt100_tests::a_narrow_status_row_keeps_the_turn_and_the_context`, scenario 34 F at 40
+      columns. The look on a real phone — Blink, Termius over mosh — is the eyeball.)*
 
 ## 7. Host channels (T3)
 
@@ -421,7 +434,8 @@ and do not tell it to background it.
 - [x] 自动化：scenario 25 **8.8 The status row's job segment.** While the job runs the status row ends in
       `· job b1 sleep 40; echo done 12s`, the command in the `[shell …]` header's cyan between the
       faint id and clock, the seconds walking once a second — with the composer idle, no spinner
-      anywhere — and the command giving way first when the terminal is narrow (`· job b1 12s`).
+      anywhere — and on a narrow terminal the command giving way once the hints and the token
+      totals have (`· job b1 12s`; the status row's ladder, 6.6).
       Two jobs read `· 2 jobs 1m 3s`, the oldest's clock (every clock in the program is
       `text::elapsed`'s one format, the busy tail's and the settle line's), and one job again once the other is
       killed from the Kill tab. After the notice the segment is gone and the row is exactly what it
