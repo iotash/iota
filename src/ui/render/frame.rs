@@ -27,7 +27,7 @@ pub const SEPARATOR_GLYPH: &str = "─";
 
 use crate::shell::jobs::JobInfo;
 use crate::text;
-use crate::text::ansi::{ansi_width, truncate_ansi};
+use crate::text::ansi::{ansi_width, strip_sgr, truncate_ansi};
 use crate::text::width::str_width;
 use crate::ui::facade::StatusData;
 
@@ -341,13 +341,18 @@ pub(crate) fn build_frame(fi: &FrameInput<'_>) -> FrameView {
     }
 }
 
-/// Renders the status line (model.go statusLine, 1083-1179): `"  model"` then
-/// `" · "`-joined optional segments in order — tokens, ctx, debug, busy, jobs — with
-/// per-segment hues, truncated to one row with the debug marker re-appended. The jobs
-/// segment closes the row while a background job runs (2026-09-22): one job by id with
-/// its command and clock, `job b3 cargo test 1m 12s`, the command cut to what the row has
-/// left and in the `[shell …]` header's cyan; several by count with the oldest's clock,
+/// Renders the status line (model.go statusLine, 1083-1179): `"model"` then `" · "`-joined
+/// optional segments in this order at every width — tokens, ctx, debug, busy, jobs — with
+/// per-segment hues. The jobs segment closes the row while a background job runs
+/// (2026-09-22): one job by id with its command and clock, `job b3 cargo test 1m 12s`, the
+/// command in the `[shell …]` header's cyan; several by count with the oldest's clock,
 /// `3 jobs 3m 1s`.
+///
+/// A row that fits the width is the full form. One that does not is FITTED (status-bar-abbrev,
+/// owner 2026-12-08): segments take shorter forms and the least important go first, one
+/// [`Rung`] of [`LADDER`] at a time, until it fits — nothing reorders, and the spinner, the
+/// elapsed time, the context percentage and `debug` never go. Below even the last rung the row
+/// is cut from the right as before, `debug` re-appended.
 pub(crate) fn status_line(
     s: &StatusData,
     busy: Option<&BusyView>,
@@ -357,108 +362,334 @@ pub(crate) fn status_line(
     width: u16,
     now: Instant,
 ) -> String {
-    let model = if s.model.is_empty() { "—" } else { &s.model };
+    let row = StatusRow::new(s, busy, spin, scopes_active, jobs, now);
+    let width = usize::from(width);
+    let fits = |shed: Shed| ansi_width(&row.render(shed, width, false)) <= width;
 
-    // Session cost: each arrow only once its side is non-zero (token-less providers
-    // drop the segment, never zeros); the cache share QUALIFIES ↑ (model.go:1093-1105).
-    let mut tokens = String::new();
-    if s.in_tokens > 0 {
-        tokens = format!("↑ {}", text::tokens(s.in_tokens));
-        if s.cache_hit_pct > 0.0 {
-            let _ = write!(tokens, " ({:.0}% cached)", s.cache_hit_pct);
-        }
+    let mut shed = Shed::default();
+    let mut ladder = LADDER
+        .iter()
+        .filter(|rung| busy.is_some() || !rung.busy_only());
+    while !fits(shed) {
+        let Some(&rung) = ladder.next() else {
+            return row.cut(shed, width);
+        };
+        shed.add(rung);
     }
-    if s.out_tokens > 0 {
-        if !tokens.is_empty() {
-            tokens.push(' ');
-        }
-        let _ = write!(tokens, "↓ {}", text::tokens(s.out_tokens));
-    }
-
-    // Context fill, warming as the window fills; `≈` marks an estimate
-    // (model.go:1109-1118).
-    let mut ctx = String::new();
-    let mut ctx_hue = GREEN;
-    if let Some(pct) = (s.ctx_used * 100).checked_div(s.ctx_window) {
-        let approx = if s.estimated { "≈" } else { "" };
-        ctx = format!("{approx}{pct}% / {}", text::tokens(s.ctx_window));
-        ctx_hue = usage_hue(pct);
-    }
-
-    // Busy tail: " label[ · detail][  elapsed][ (ESC to cancel)]" (model.go:1120-1132).
-    let mut frame = "";
-    let mut tail = String::new();
-    if let Some(b) = busy {
-        frame = SPINNER_FRAMES[spin % SPINNER_FRAMES.len()];
-        tail = format!(" {}", b.label);
-        if !b.detail.is_empty() {
-            let _ = write!(tail, " · {}", b.detail);
-        }
-        let elapsed = now.duration_since(b.since);
-        if elapsed >= BUSY_ELAPSED_MIN {
-            let _ = write!(tail, "  {}", text::elapsed(elapsed));
-        }
-        if scopes_active {
-            tail.push_str(" (ESC to cancel)");
-        }
-    }
-
-    // Recording is a MODE, not a figure — and the one segment that survives
-    // truncation (model.go:1139-1142).
-    let dbg = if s.debug { "debug" } else { "" };
-
-    let mut out = format!("{CYAN}{FAINT}{model}{RESET}");
-    if !tokens.is_empty() {
-        let _ = write!(out, "{FAINT} · {RESET}{GREEN}{FAINT}{tokens}{RESET}");
-    }
-    if !ctx.is_empty() {
-        let _ = write!(out, "{FAINT} · {RESET}{ctx_hue}{FAINT}{ctx}{RESET}");
-    }
-    if !dbg.is_empty() {
-        let _ = write!(out, "{FAINT} · {RESET}{YELLOW}{FAINT}{dbg}{RESET}");
-    }
-    if busy.is_some() {
-        let _ = write!(
-            out,
-            "{FAINT} · {RESET}{CYAN}{frame}{RESET}{FAINT}{tail}{RESET}"
-        );
-    }
-    // The job segment takes what the row has left after everything else; its command gives way first.
-    let room = (width as usize).saturating_sub(ansi_width(&out) + 3);
-    if let Some(seg) = jobs_segment(jobs, now, room) {
-        let _ = write!(out, "{FAINT} · {seg}{RESET}");
-    }
-
-    if ansi_width(&out) > width as usize {
-        // A row wider than the terminal is CUT, hues and all — `truncate_ansi` walks the
-        // styled row by display width and keeps every escape, the closing reset included.
-        // Go (model.go:1153-1163) and the port until 2026-09-23 fell back to the plain row
-        // under one faint here, which is why a chat's status row lost its colours once the
-        // token figures had grown a few digits on a narrow pane. Truncation eats the tail,
-        // where the mode marker sits — re-append it, styled: a narrow terminal is exactly
-        // where a silently changed layout is hardest to explain.
-        let mut line = truncate_ansi(&out, (width as usize).max(4), "…");
-        if !dbg.is_empty() {
-            let marker = format!("{FAINT} · {RESET}{YELLOW}{FAINT}{dbg}{RESET}");
-            let room = (width as usize).saturating_sub(str_width(" · ") + str_width(dbg));
-            if room > 4 {
-                line = truncate_ansi(&out, room, "…") + &marker;
+    // Hints and qualifiers were shed first so the rest could be tried in one sweep; they come
+    // back where the fitted row has room for them — but never while a whole segment above the
+    // token totals (the model, the jobs) is off the row.
+    if !shed.has(Rung::Model) && !shed.has(Rung::Jobs) {
+        for rung in [Rung::Window, Rung::Cached, Rung::Hint] {
+            if shed.has(rung) && fits(shed.without(rung)) {
+                shed = shed.without(rung);
             }
         }
-        return line;
     }
-    out
+    row.render(shed, width, true)
+}
+
+/// One step of the status row's ladder: what gives way, in the order it gives way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rung {
+    /// ` (ESC to cancel)` goes.
+    Hint,
+    /// The tokens lose `(N% cached)` and their spaces: `↑127.8k ↓3.6k`.
+    Cached,
+    /// The context loses its window: `1%`.
+    Window,
+    /// The token totals go.
+    Tokens,
+    /// The one job's command goes (it comes back cut into what the fitted row has left).
+    Command,
+    /// The busy detail goes.
+    Detail,
+    /// The busy label is its first word.
+    LabelWord,
+    /// The model name is cut to eight columns.
+    ModelShort,
+    /// The jobs segment is `b1 1m 12s` / `3 jobs`.
+    JobsShort,
+    /// The model name goes — only while busy.
+    Model,
+    /// The busy label goes: the spinner and the elapsed time stay.
+    Label,
+    /// The jobs segment goes — only while busy, last of all.
+    Jobs,
+}
+
+impl Rung {
+    /// Whether this rung is on the ladder only while a turn runs: idle, the model and the jobs
+    /// stay, and a row too narrow for them is cut.
+    fn busy_only(self) -> bool {
+        matches!(self, Self::Model | Self::Jobs)
+    }
+}
+
+/// The ladder, least important first.
+const LADDER: [Rung; 12] = [
+    Rung::Hint,
+    Rung::Cached,
+    Rung::Window,
+    Rung::Tokens,
+    Rung::Command,
+    Rung::Detail,
+    Rung::LabelWord,
+    Rung::ModelShort,
+    Rung::JobsShort,
+    Rung::Model,
+    Rung::Label,
+    Rung::Jobs,
+];
+
+/// The rungs taken so far.
+#[derive(Debug, Clone, Copy, Default)]
+struct Shed(u16);
+
+impl Shed {
+    fn bit(rung: Rung) -> u16 {
+        1 << rung as u16
+    }
+    fn has(self, rung: Rung) -> bool {
+        self.0 & Self::bit(rung) != 0
+    }
+    fn add(&mut self, rung: Rung) {
+        self.0 |= Self::bit(rung);
+    }
+    fn without(self, rung: Rung) -> Self {
+        Self(self.0 & !Self::bit(rung))
+    }
+}
+
+/// The status row's parts, formatted once and rendered in any [`Shed`].
+struct StatusRow<'a> {
+    model: &'a str,
+    /// `↑ 127.8k (49% cached) ↓ 3.6k` — empty without token accounting.
+    tokens: String,
+    /// `↑127.8k ↓3.6k`.
+    tokens_short: String,
+    /// `1% / 1m`, `≈` marking an estimate — empty while unknown.
+    ctx: String,
+    /// `1%`.
+    ctx_short: String,
+    ctx_hue: &'static str,
+    debug: bool,
+    busy: Option<BusyParts<'a>>,
+    jobs: &'a [JobInfo],
+    now: Instant,
+}
+
+/// The busy segment's parts: `⠋ label · detail  1m 2s (ESC to cancel)`.
+struct BusyParts<'a> {
+    frame: &'static str,
+    label: &'a str,
+    detail: &'a str,
+    /// Shown from [`BUSY_ELAPSED_MIN`].
+    elapsed: Option<String>,
+    hint: bool,
+}
+
+impl<'a> StatusRow<'a> {
+    fn new(
+        s: &'a StatusData,
+        busy: Option<&'a BusyView>,
+        spin: usize,
+        scopes_active: bool,
+        jobs: &'a [JobInfo],
+        now: Instant,
+    ) -> Self {
+        // Session cost: each arrow only once its side is non-zero (token-less providers
+        // drop the segment, never zeros); the cache share QUALIFIES ↑ (model.go:1093-1105).
+        let mut tokens = String::new();
+        let mut tokens_short = String::new();
+        if s.in_tokens > 0 {
+            let n = text::tokens(s.in_tokens);
+            tokens = format!("↑ {n}");
+            tokens_short = format!("↑{n}");
+            if s.cache_hit_pct > 0.0 {
+                let _ = write!(tokens, " ({:.0}% cached)", s.cache_hit_pct);
+            }
+        }
+        if s.out_tokens > 0 {
+            if !tokens.is_empty() {
+                tokens.push(' ');
+                tokens_short.push(' ');
+            }
+            let n = text::tokens(s.out_tokens);
+            let _ = write!(tokens, "↓ {n}");
+            let _ = write!(tokens_short, "↓{n}");
+        }
+
+        // Context fill, warming as the window fills; `≈` marks an estimate
+        // (model.go:1109-1118).
+        let mut ctx = String::new();
+        let mut ctx_short = String::new();
+        let mut ctx_hue = GREEN;
+        if let Some(pct) = (s.ctx_used * 100).checked_div(s.ctx_window) {
+            let approx = if s.estimated { "≈" } else { "" };
+            ctx_short = format!("{approx}{pct}%");
+            ctx = format!("{ctx_short} / {}", text::tokens(s.ctx_window));
+            ctx_hue = usage_hue(pct);
+        }
+
+        let busy = busy.map(|b| BusyParts {
+            frame: SPINNER_FRAMES[spin % SPINNER_FRAMES.len()],
+            label: &b.label,
+            detail: &b.detail,
+            elapsed: Some(now.duration_since(b.since))
+                .filter(|e| *e >= BUSY_ELAPSED_MIN)
+                .map(text::elapsed),
+            hint: scopes_active,
+        });
+
+        Self {
+            model: if s.model.is_empty() { "—" } else { &s.model },
+            tokens,
+            tokens_short,
+            ctx,
+            ctx_short,
+            ctx_hue,
+            debug: s.debug,
+            busy,
+            jobs,
+            now,
+        }
+    }
+
+    /// The row in the forms `shed` leaves. The one job's command takes what the row has left
+    /// once it is shed and `fill` asks for it — unless the busy detail, which outranks it, is gone
+    /// too; while it is not shed it is whole (the `[shell …]` header's 64 runes).
+    fn render(&self, shed: Shed, width: usize, fill: bool) -> String {
+        let mut out = String::new();
+        if !shed.has(Rung::Model) {
+            let model = if shed.has(Rung::ModelShort) {
+                truncate_ansi(self.model, MODEL_SHORT, "…")
+            } else {
+                self.model.to_owned()
+            };
+            let _ = write!(out, "{CYAN}{FAINT}{model}{RESET}");
+        }
+        let tokens = if shed.has(Rung::Cached) {
+            &self.tokens_short
+        } else {
+            &self.tokens
+        };
+        if !tokens.is_empty() && !shed.has(Rung::Tokens) {
+            sep(&mut out);
+            let _ = write!(out, "{GREEN}{FAINT}{tokens}{RESET}");
+        }
+        let ctx = if shed.has(Rung::Window) {
+            &self.ctx_short
+        } else {
+            &self.ctx
+        };
+        if !ctx.is_empty() {
+            sep(&mut out);
+            let _ = write!(out, "{}{FAINT}{ctx}{RESET}", self.ctx_hue);
+        }
+        // Recording is a MODE, not a figure — the one segment no width takes away
+        // (model.go:1139-1142).
+        if self.debug {
+            sep(&mut out);
+            let _ = write!(out, "{YELLOW}{FAINT}debug{RESET}");
+        }
+        if let Some(b) = &self.busy {
+            sep(&mut out);
+            let _ = write!(
+                out,
+                "{CYAN}{}{RESET}{FAINT}{}{RESET}",
+                b.frame,
+                b.tail(shed)
+            );
+        }
+        let room = if !shed.has(Rung::Command) {
+            usize::MAX
+        } else if fill && !shed.has(Rung::Detail) {
+            width.saturating_sub(ansi_width(&out) + 3)
+        } else {
+            0
+        };
+        if !shed.has(Rung::Jobs)
+            && let Some(seg) = jobs_segment(self.jobs, self.now, room, shed.has(Rung::JobsShort))
+        {
+            // The jobs segment's separator is faint with it: the segment is faint to its end.
+            let _ = write!(out, "{FAINT} · {seg}{RESET}");
+        }
+        out
+    }
+
+    /// The last resort, for a width below even the last rung's row: cut from the right, `debug`
+    /// re-appended — the narrowest terminal is exactly where a silently changed mode is hardest to
+    /// explain. `truncate_ansi` walks the styled row by display width and keeps every escape, the
+    /// closing reset included, so what is left keeps its hues (2026-09-23).
+    fn cut(&self, shed: Shed, width: usize) -> String {
+        let out = self.render(shed, width, false);
+        let line = truncate_ansi(&out, width.max(4), "…");
+        if !self.debug || strip_sgr(&line).contains("debug") {
+            return line;
+        }
+        let marker = format!("{FAINT} · {RESET}{YELLOW}{FAINT}debug{RESET}");
+        let room = width.saturating_sub(str_width(" · debug"));
+        if room > 4 {
+            truncate_ansi(&out, room, "…") + &marker
+        } else {
+            line
+        }
+    }
+}
+
+impl BusyParts<'_> {
+    /// The text after the spinner: ` label · detail  1m 2s (ESC to cancel)` whole
+    /// (model.go:1120-1132); a shortened label (its first word, or none) is followed by the clock
+    /// after ONE space, `⠋ Waiting 1m 2s` — the owner's picture of the narrow row.
+    fn tail(&self, shed: Shed) -> String {
+        let label = if shed.has(Rung::Label) {
+            ""
+        } else if shed.has(Rung::LabelWord) {
+            self.label.split_whitespace().next().unwrap_or("")
+        } else {
+            self.label
+        };
+        let mut tail = String::new();
+        if !label.is_empty() {
+            let _ = write!(tail, " {label}");
+        }
+        if !self.detail.is_empty() && !shed.has(Rung::Detail) {
+            let _ = write!(tail, " · {}", self.detail);
+        }
+        if let Some(elapsed) = &self.elapsed {
+            let gap = if shed.has(Rung::LabelWord) { " " } else { "  " };
+            let _ = write!(tail, "{gap}{elapsed}");
+        }
+        if self.hint && !shed.has(Rung::Hint) {
+            tail.push_str(" (ESC to cancel)");
+        }
+        tail
+    }
+}
+
+/// The model name's short form: eight columns, `deepsee…`.
+const MODEL_SHORT: usize = 8;
+
+/// Appends the faint ` · ` that joins two segments, unless the row is still empty (the model can be
+/// shed).
+fn sep(out: &mut String) {
+    if !out.is_empty() {
+        let _ = write!(out, "{FAINT} · {RESET}");
+    }
 }
 
 /// The job segment for `room` columns: `job b3 <command> 1m 12s` for one job — the command as the
 /// `[shell …]` header showed it ([`crate::text::header_command`]: one line, 64 runes), then cut to
 /// the columns between the id and the clock and dropped below four of them, and in the header's
 /// cyan (2026-09-23) where the id and the clock keep the row's faint — or `3 jobs 3m 1s` for
-/// several, with the oldest's clock; `None` with none.
-fn jobs_segment(jobs: &[JobInfo], now: Instant, room: usize) -> Option<String> {
+/// several, with the oldest's clock; `None` with none. `short` is the narrow form: `b3 1m 12s`,
+/// `3 jobs`.
+fn jobs_segment(jobs: &[JobInfo], now: Instant, room: usize, short: bool) -> Option<String> {
     let clock_of = |job: &JobInfo| text::elapsed(now.saturating_duration_since(job.started));
     match jobs {
         [] => None,
+        [job] if short => Some(format!("{} {}", job.id, clock_of(job))),
         [job] => {
             let head = format!("job {}", job.id);
             let clock = clock_of(job);
@@ -473,6 +704,7 @@ fn jobs_segment(jobs: &[JobInfo], now: Instant, room: usize) -> Option<String> {
                 ))
             }
         }
+        many if short => Some(format!("{} jobs", many.len())),
         many => {
             let oldest = many
                 .iter()

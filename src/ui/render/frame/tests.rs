@@ -552,8 +552,9 @@ fn jobs_segment_in_status_line() {
     let row = strip_sgr(&status_line(&status, None, 0, false, &long, 120, now));
     assert_eq!(row, format!("gpt-4o · job b3 {}… 1m 12s", "x".repeat(63)));
 
-    // Narrow: the command gives way first — cut, then dropped — and the clock stays. The cut's
-    // `…` is the command's, so it is cyan too; a segment without a command carries no cyan.
+    // Narrow: once the hints and the token totals are gone the command gives way — shed, then
+    // put back cut to what the fitted row has left, gone below four columns — and the clock stays.
+    // The cut's `…` is the command's, so it is cyan too; a segment without a command carries no cyan.
     let raw = status_line(&status, None, 0, false, &one.jobs, 35, now);
     let narrow = strip_sgr(&raw);
     assert_eq!(narrow, "gpt-4o · job b3 cargo test … 1m 12s");
@@ -570,6 +571,9 @@ fn jobs_segment_in_status_line() {
             && raw.ends_with(&format!("{FAINT} · job b3 1m 12s{RESET}")),
         "{raw:?}"
     );
+    // Narrower, the segment's short form: the id and the clock.
+    let short = strip_sgr(&status_line(&status, None, 0, false, &one.jobs, 18, now));
+    assert_eq!(short, "gpt-4o · b3 1m 12s");
     // Below even that, the row's own truncation takes over as for any segment.
     let tiny = strip_sgr(&status_line(&status, None, 0, false, &one.jobs, 12, now));
     assert!(str_width(&tiny) <= 12, "{tiny:?}");
@@ -627,7 +631,7 @@ fn busy_detail_renders_after_label() {
     );
 }
 
-/// Fields render; a narrow width truncates to a single row.
+/// Fields render; a narrow width fits them to a single row.
 #[test]
 fn status_line_renders_fields_and_truncates() {
     let s = StatusData {
@@ -644,15 +648,12 @@ fn status_line_renders_fields_and_truncates() {
         assert!(line.contains(want), "status missing {want:?}: {line:?}");
     }
     let narrow = strip_sgr(&status_line(&s, None, 0, false, &[], 20, Instant::now()));
-    assert!(
-        str_width(&narrow) <= 20,
-        "narrow status overflows: {narrow:?}"
-    );
+    assert_eq!(narrow, "gpt-4o · ≈9% / 128k");
 }
 
-/// A row cut to a narrow width keeps its hues: the model stays cyan and whatever survives of
-/// the tokens stays green. The port's fallback to one faint plain row is what made a chat's
-/// status row lose its colours after a few turns on a narrow pane (2026-09-23).
+/// A narrow row keeps its hues, fitted or cut: the model stays cyan, the context green, and the
+/// row closes its styles. The port's fallback to one faint plain row is what made a chat's status
+/// row lose its colours after a few turns on a narrow pane (2026-09-23).
 #[test]
 fn status_line_keeps_its_hues_when_cut() {
     let s = StatusData {
@@ -665,24 +666,26 @@ fn status_line_keeps_its_hues_when_cut() {
         ..StatusData::default()
     };
     let wide = status_line(&s, None, 0, false, &[], 120, Instant::now());
-    let cut = status_line(&s, None, 0, false, &[], 40, Instant::now());
-    assert_ne!(wide, cut, "40 columns must cut this row");
+    let fitted = status_line(&s, None, 0, false, &[], 40, Instant::now());
+    assert_ne!(wide, fitted, "40 columns must fit this row");
+    assert_eq!(strip_sgr(&fitted), "claude-sonnet-4-5-20250929 · 6% / 200k");
     assert!(
-        str_width(&strip_sgr(&cut)) <= 40,
-        "cut status overflows: {:?}",
-        strip_sgr(&cut)
+        fitted.contains(&format!("{CYAN}{FAINT}claude-sonnet-4-5-20250929{RESET}"))
+            && fitted.contains(&format!("{GREEN}{FAINT}6% / 200k{RESET}")),
+        "the fitted row lost its hues:\n{fitted:?}"
     );
+    // The model's short form, then the last resort's cut, keep the hues too.
+    let short = status_line(&s, None, 0, false, &[], 14, Instant::now());
+    assert_eq!(strip_sgr(&short), "claude-… · 6%");
     assert!(
-        cut.contains(&format!("{CYAN}{FAINT}claude-sonnet-4-5-20250929")),
-        "the model lost its cyan when the row was cut:\n{cut:?}"
+        short.contains(&format!("{CYAN}{FAINT}claude-…{RESET}")),
+        "{short:?}"
     );
+    let cut = status_line(&s, None, 0, false, &[], 10, Instant::now());
+    assert_eq!(strip_sgr(&cut), "claude-… …");
     assert!(
-        cut.contains(GREEN),
-        "the tokens lost their green when the row was cut:\n{cut:?}"
-    );
-    assert!(
-        cut.ends_with(RESET),
-        "the cut row must still close its styles:\n{cut:?}"
+        cut.contains(&format!("{CYAN}{FAINT}claude-…")) && cut.ends_with(RESET),
+        "the cut row lost its hues or left a style open:\n{cut:?}"
     );
 }
 
@@ -808,8 +811,9 @@ fn status_line_cache_share() {
     );
 }
 
-/// The `debug` marker renders yellow+faint and SURVIVES truncation (re-appended) —
-/// a mode that rewrites the layout must not vanish on narrow terminals.
+/// The `debug` marker renders yellow+faint and no width takes it away: the fitted row keeps it in
+/// its place (status-bar-abbrev, owner 2026-12-08), and the last resort's cut re-appends it — a
+/// mode that rewrites the layout must not vanish on narrow terminals.
 #[test]
 fn status_line_debug_marker() {
     let off = StatusData {
@@ -828,6 +832,8 @@ fn status_line_debug_marker() {
         "marker missing or not yellow+faint:\n{line:?}"
     );
 
+    // Narrow: the context's window gives way and `debug` stays where it was — column 0 is the
+    // model, with no gutter left over from the composer's old `❯ `.
     for width in [24_u16, 20] {
         let narrow = strip_sgr(&status_line(
             &on,
@@ -838,17 +844,11 @@ fn status_line_debug_marker() {
             width,
             Instant::now(),
         ));
-        // Column 0 — no gutter left over from the composer's old `❯ ` — and the cut tail ends
-        // in the re-appended marker.
-        assert!(
-            narrow.starts_with("gpt-4o") && narrow.ends_with("… · debug"),
-            "marker lost to truncation at {width}: {narrow:?}"
-        );
-        assert!(
-            str_width(&narrow) <= usize::from(width),
-            "status overflows {width}: {narrow:?}"
-        );
+        assert_eq!(narrow, "gpt-4o · 0% · debug", "at {width}");
     }
+    // Below the last rung the row is cut from the right and the marker re-appended.
+    let cut = strip_sgr(&status_line(&on, None, 0, false, &[], 14, Instant::now()));
+    assert_eq!(cut, "gpt-4… · debug");
 }
 
 /// The frame of a running call: the cancel hint is the status row's alone (docs/design/busy-span.md
@@ -1151,5 +1151,197 @@ fn the_separators_are_a_faint_solid_rule_the_width_of_the_frame() {
         let grid = render_plain(&v.rows, w, u16::try_from(rows.len()).unwrap());
         assert_eq!(grid[top], rule, "{w}: the cell grid");
         assert_eq!(grid[top + 1], wide, "{w}: the wide row's cells");
+    }
+}
+
+/// The five states the narrow-row work was decided on (status-bar-abbrev, owner 2026-12-08):
+/// a fresh session, idle with tokens, a turn waiting on the model, idle with one background job,
+/// and the worst case — busy, two jobs, `debug`, 71%. Returns the row at `width`.
+fn abbrev_row(state: usize, width: u16, now: Instant) -> String {
+    let tokens = StatusData {
+        model: "deepseek-flash".to_owned(),
+        ctx_used: 10_000,
+        ctx_window: 1_000_000,
+        in_tokens: 127_800,
+        out_tokens: 3_600,
+        cache_hit_pct: 49.0,
+        ..StatusData::default()
+    };
+    let ago = |s: u64| now.checked_sub(Duration::from_secs(s)).unwrap();
+    match state {
+        0 => {
+            let fresh = StatusData {
+                model: "deepseek-flash".to_owned(),
+                ctx_used: 1_000,
+                ctx_window: 1_000_000,
+                estimated: true,
+                ..StatusData::default()
+            };
+            status_line(&fresh, None, 0, false, &[], width, now)
+        }
+        1 => status_line(&tokens, None, 0, false, &[], width, now),
+        2 => {
+            let busy = BusyView {
+                label: "Waiting for the model".to_owned(),
+                detail: "4.2 KB".to_owned(),
+                since: ago(62),
+            };
+            status_line(&tokens, Some(&busy), 0, true, &[], width, now)
+        }
+        3 => {
+            let jobs = [job("b1", "sleep 900; echo done", 72, now)];
+            status_line(&tokens, None, 0, false, &jobs, width, now)
+        }
+        _ => {
+            let worst = StatusData {
+                ctx_used: 710_000,
+                debug: true,
+                ..tokens
+            };
+            let busy = BusyView {
+                label: "Running tools".to_owned(),
+                detail: String::new(),
+                since: ago(760),
+            };
+            let jobs = [job("b1", "sleep 900", 181, now), job("b2", "make", 30, now)];
+            status_line(&worst, Some(&busy), 0, true, &jobs, width, now)
+        }
+    }
+}
+
+/// The row at each width in the five states, pinned (status-bar-abbrev, owner 2026-12-08): the
+/// order never changes; a row that fits is today's; one that does not sheds `(ESC to cancel)`,
+/// `(N% cached)` and the context's window first, then the token totals, the job's command, the
+/// busy detail, the label down to its first word, the model down to eight columns, the jobs down
+/// to their short form, and — only while busy — the model, the label and the jobs. The rows at 40
+/// and 28 are the ones the owner chose.
+#[test]
+fn the_status_row_at_each_width() {
+    #[rustfmt::skip]
+    let want: [(u16, [&str; 5]); 8] = [
+        (120, [
+            "deepseek-flash · ≈0% / 1m",
+            "deepseek-flash · ↑ 127.8k (49% cached) ↓ 3.6k · 1% / 1m",
+            "deepseek-flash · ↑ 127.8k (49% cached) ↓ 3.6k · 1% / 1m · ⠋ Waiting for the model · 4.2 KB  1m 2s (ESC to cancel)",
+            "deepseek-flash · ↑ 127.8k (49% cached) ↓ 3.6k · 1% / 1m · job b1 sleep 900; echo done 1m 12s",
+            "deepseek-flash · ↑ 127.8k (49% cached) ↓ 3.6k · 71% / 1m · debug · ⠋ Running tools  12m 40s · 2 jobs 3m 1s",
+        ]),
+        (80, [
+            "deepseek-flash · ≈0% / 1m",
+            "deepseek-flash · ↑ 127.8k (49% cached) ↓ 3.6k · 1% / 1m",
+            "deepseek-flash · ↑127.8k ↓3.6k · 1% · ⠋ Waiting for the model · 4.2 KB  1m 2s",
+            "deepseek-flash · ↑127.8k ↓3.6k · 1% / 1m · job b1 sleep 900; echo done 1m 12s",
+            "deepseek-flash · 71% / 1m · debug · ⠋ Running tools  12m 40s · 2 jobs 3m 1s",
+        ]),
+        (60, [
+            "deepseek-flash · ≈0% / 1m",
+            "deepseek-flash · ↑ 127.8k (49% cached) ↓ 3.6k · 1% / 1m",
+            "deepseek-flash · 1% / 1m · ⠋ Waiting for the model  1m 2s",
+            "deepseek-flash · 1% · job b1 sleep 900; echo done 1m 12s",
+            "deepsee… · 71% · debug · ⠋ Running 12m 40s · 2 jobs 3m 1s",
+        ]),
+        (46, [
+            "deepseek-flash · ≈0% / 1m",
+            "deepseek-flash · ↑127.8k ↓3.6k · 1% / 1m",
+            "deepseek-flash · 1% / 1m · ⠋ Waiting 1m 2s",
+            "deepseek-flash · 1% / 1m · job b1 slee… 1m 12s",
+            "71% · debug · ⠋ Running 12m 40s · 2 jobs",
+        ]),
+        (40, [
+            "deepseek-flash · ≈0% / 1m",
+            "deepseek-flash · ↑127.8k ↓3.6k · 1% / 1m",
+            "deepseek-flash · 1% · ⠋ Waiting 1m 2s",
+            "deepseek-flash · 1% / 1m · job b1 1m 12s",
+            "71% · debug · ⠋ Running 12m 40s · 2 jobs",
+        ]),
+        (30, [
+            "deepseek-flash · ≈0% / 1m",
+            "deepseek-flash · 1% / 1m",
+            "1% · ⠋ Waiting 1m 2s",
+            "deepsee… · 1% · job b1 1m 12s",
+            "71% · debug · ⠋ 12m 40s",
+        ]),
+        (28, [
+            "deepseek-flash · ≈0% / 1m",
+            "deepseek-flash · 1% / 1m",
+            "1% · ⠋ Waiting 1m 2s",
+            "deepsee… · 1% · b1 1m 12s",
+            "71% · debug · ⠋ 12m 40s",
+        ]),
+        // Below the last rung: idle, the model is not shed, so the job's clock is cut; the worst
+        // case's shortest row is 23 columns, so its clock is cut too.
+        (20, [
+            "deepseek-flash · ≈0%",
+            "deepseek-flash · 1%",
+            "1% · ⠋ Waiting 1m 2s",
+            "deepsee… · 1% · b1 …",
+            "71% · debug · ⠋ 12m…",
+        ]),
+    ];
+    let now = Instant::now();
+    for (width, rows) in want {
+        for (state, want) in rows.iter().enumerate() {
+            let row = strip_sgr(&abbrev_row(state, width, now));
+            assert_eq!(row, *want, "state {state} at {width} columns");
+        }
+    }
+}
+
+/// The ladder's laws over every width from 4 to 200 in the five states: the row never overflows;
+/// a row that fits is byte for byte the full row; from 20 columns the context percentage and
+/// `debug` are always there, and while busy the spinner and the clock — from the state's shortest
+/// row (23 columns in the worst case); and nothing that may be shed is on the row while something
+/// that may not is missing — the jobs included, which only the last rung takes, while busy.
+#[test]
+fn the_status_row_ladder_laws() {
+    let now = Instant::now();
+    // (must-keep marks, may-shed marks, the width from which the must-keeps all show)
+    let laws: [(&[&str], &[&str], u16); 5] = [
+        (&["≈0%"], &["/ 1m"], 20),
+        (&["1%"], &["↑", "↓", "cached", "/ 1m"], 20),
+        (
+            &["1%", "⠋", "1m 2s"],
+            &["deepsee", "↑", "/ 1m", "ESC", "4.2 KB", "Waiting"],
+            20,
+        ),
+        (&["1%", "b1"], &["↑", "/ 1m", "sleep"], 20),
+        (
+            &["71%", "debug", "⠋", "12m 40s", "jobs"],
+            &["deepsee", "↑", "/ 1m", "ESC", "Running"],
+            23,
+        ),
+    ];
+    for (state, (keep, shed, from)) in laws.iter().enumerate() {
+        let full = abbrev_row(state, 1000, now);
+        let full_width = str_width(&strip_sgr(&full));
+        for width in 4..=200_u16 {
+            let raw = abbrev_row(state, width, now);
+            let row = strip_sgr(&raw);
+            let at = format!("state {state} at {width}: {row:?}");
+            assert!(str_width(&row) <= usize::from(width), "overflows — {at}");
+            if full_width <= usize::from(width) {
+                assert_eq!(raw, full, "a row that fits is not the full row — {at}");
+            }
+            if width >= 20 {
+                assert!(row.contains(keep[0]), "the context is missing — {at}");
+                if state == 4 {
+                    assert!(row.contains("debug"), "`debug` is missing — {at}");
+                }
+            }
+            if width >= *from {
+                // The jobs are the one must-keep the last rung sheds, while busy.
+                for k in keep.iter().filter(|k| **k != "jobs") {
+                    assert!(row.contains(k), "{k:?} is missing — {at}");
+                }
+            }
+            if keep.iter().any(|k| !row.contains(k)) {
+                for s in *shed {
+                    assert!(
+                        !row.contains(s),
+                        "{s:?} is on while a must-keep is off — {at}"
+                    );
+                }
+            }
+        }
     }
 }

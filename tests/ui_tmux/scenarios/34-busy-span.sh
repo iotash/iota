@@ -14,6 +14,9 @@
 #     its own clock and no hint (one on screen); the turn's clock left the approval's three seconds out.
 #   E a job after the turn  — `run:` backgrounds `sleep 15`: once the turn has landed the row ends in the
 #     static `job b1 …` segment — no spinner, no hint, no turn layer (point 5, B).
+#   F a phone-wide pane    — at 40 columns a turn waiting on the model still shows its spinner, its clock and
+#     the context percentage on the one status row, which fits the width (status-bar-abbrev, owner
+#     2026-12-08); back at 110 the row is whole again.
 #
 # `shell` runs unsandboxed and NOT auto-approved, so every call asks (scenario 18's config).
 # shellcheck source=../lib.sh
@@ -112,5 +115,34 @@ fi
 shot "E: a job running after the turn (static job segment)"
 check "E: no turn layer left" "$(count_vis 'Waiting for the model')$(count_vis 'Running tools')" 00
 check_frame_intact "after E" 110
+
+# ------------------------------------------------------------------ F: a phone-wide pane
+tm resize-window -t s -x 40 -y 24
+check_frame_intact "F: at 40 columns" 40
+type_ 'hang:f'
+key Enter
+# Spinner, clock and context in ONE capture.
+_narrow_turn() {
+    local z
+    z="$(bottom_zone)"
+    printf '%s\n' "$z" | grep -qE -- "$SPIN( [A-Za-z]+)? [0-9]+s" && printf '%s\n' "$z" | grep -qE -- '[0-9]+%'
+}
+_no_spinner() { ! bottom_zone | grep -qE -- "$SPIN"; }
+if _poll_until 80 _narrow_turn; then
+    ok "F: at 40 columns the status row keeps the spinner, the clock and the context"
+else
+    bad "F: the narrow status row lost the turn or the context: '$(bottom_zone)'"
+fi
+shot "F: a turn at 40 columns"
+key Escape
+_poll_until 120 _no_spinner || miss "F: ESC left the busy up"
+settle || miss "F: never settled"
+tm resize-window -t s -x 110 -y 24
+check_frame_intact "F: back at 110" 110
+if _poll_until 40 eval 'bottom_zone | grep -qE -- "[0-9]+% / "'; then
+    ok "F: back at 110 the context has its window again"
+else
+    bad "F: the wide row stayed narrow: '$(bottom_zone)'"
+fi
 
 finish

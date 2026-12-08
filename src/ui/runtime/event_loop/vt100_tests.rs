@@ -3296,3 +3296,70 @@ fn a_resume_takes_the_terminal_back_and_paints_every_cell() {
     }
     lh.quit_and_join(Duration::from_secs(2));
 }
+
+/// The status row on a phone-wide terminal (status-bar-abbrev, owner 2026-12-08): at 40 columns a
+/// running turn's last row still says the turn is running — the spinner, the clock and the context
+/// percentage, the token totals given way — and a resize 80 → 40 → 80 brings the full row back,
+/// repainted whole: nothing of the narrow row is left between its segments or after its end.
+#[test]
+fn a_narrow_status_row_keeps_the_turn_and_the_context() {
+    use crate::ui::facade::TurnBusy;
+    let lh = idle_loop();
+    lh.tx
+        .send(UiMsg::Status(StatusData {
+            model: "gpt-4o".to_owned(),
+            ctx_used: 10_000,
+            ctx_window: 1_000_000,
+            in_tokens: 127_800,
+            out_tokens: 3_600,
+            ..StatusData::default()
+        }))
+        .unwrap();
+    lh.tx.send(UiMsg::Turn(TurnBusy::Running)).unwrap();
+    lh.tx
+        .send(UiMsg::BusyOn("Waiting for the model".to_owned()))
+        .unwrap();
+    lh.tx.send(UiMsg::BusyDetail("4.2 KB".to_owned())).unwrap();
+    // The clock shows from two seconds.
+    thread::sleep(Duration::from_millis(2100));
+    let last = |w: u16| {
+        let p = parse_sized(&lh.buf, w, 24);
+        grid(&p).pop().unwrap_or_default()
+    };
+    let clock = |row: &str| {
+        let t = row.trim_end();
+        t.ends_with('s') && t[..t.len() - 1].ends_with(|c: char| c.is_ascii_digit())
+    };
+    let wide = "gpt-4o · ↑ 127.8k ↓ 3.6k · 1% / 1m · ";
+    lh.sync();
+    let row = last(80);
+    assert!(row.starts_with(wide) && clock(&row), "{row:?}");
+
+    lh.resize(40, 24);
+    assert!(lh.wait_until(Duration::from_secs(2), |_| clock(&last(40))));
+    let row = last(40);
+    // `gpt-4o · 1% / 1m · ⠋ Waiting 3s`: the busy detail and the token totals have given way.
+    let busy = row
+        .find(|c: char| crate::ui::testutil::SPINNER_GLYPHS.contains(c))
+        .unwrap_or_else(|| panic!("the spinner: {row:?}"));
+    assert!(
+        row.starts_with("gpt-4o · 1%") && !row.contains('↑'),
+        "the context, the token totals given way: {row:?}"
+    );
+    assert!(
+        row[busy..].contains(" Waiting ") && !row.contains("4.2 KB"),
+        "{row:?}"
+    );
+    lh.resize(80, 24);
+    assert!(lh.wait_until(Duration::from_secs(2), |_| clock(&last(80))));
+    let row = last(80);
+    let tail = row
+        .strip_prefix(wide)
+        .unwrap_or_else(|| panic!("the full row is back: {row:?}"));
+    assert!(
+        tail[3..].starts_with(" Waiting for the model · 4.2 KB  ")
+            && tail.trim_end().split("  ").count() == 2,
+        "the full busy segment, nothing after its clock: {row:?}"
+    );
+    lh.quit_and_join(Duration::from_secs(2));
+}
