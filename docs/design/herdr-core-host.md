@@ -71,9 +71,17 @@ Presenter 的降级不变：`HcHost` 是第一个 `StateReporter`，ANSI 的 OSC
 
 ## 4. 风险 2：子 agent 往同一个 tty 写 7501（实测）
 
-Claude Code（≥2.1.295，本机 2.1.325）写的是**根记录**：`state=…:app=claude-code`，不带 `id`（`id` 只用于它的子 agent）。它只在 `ESC]7501;?` 探测收到应答后才开始写；应答从 stdin 读，而 iota 的 shell 工具给子进程的 stdin 是 `/dev/null`。但任何直接写 `/dev/tty` 的程序都能写进来：工具子进程与 iota 同一个 session，只是进程组不同（`process_group(0)`），控制终端还是那个。
+Claude Code（≥2.1.295，本机 2.1.325）写的是**根记录**：`state=…:app=claude-code`，不带 `id`（`id` 只用于它的子 agent）。它只在 `ESC]7501;?` 探测收到应答后才开始写；应答从 stdin 读，而 iota 的 shell 工具给子进程的 stdin 是 `/dev/null`。
 
-在隔离 core 里测到：
+**现状（2026-12-08 起，DIVERGENCES X-122）：shell 工具的子进程写不进来。** 前台调用和后台 job 都在自己的 session 里启动（`setsid`），没有控制终端：`/dev/tty` 打不开（`ENXIO`），直接写它的命令以 `/dev/tty: Device not configured` 失败，记录始终是 iota 的。`tests/host/hc.rs::a_child_writing_7501_cannot_reach_the_terminal` 钉住了这一点：子进程的写入失败，从审批到这一轮结束，`hc get` 看到的都是 `app=iota`。按路径打开 `/dev/ttysNNN` 仍能写字节，这只能靠沙箱挡。
+
+**仍然存在的风险**，下面的实测对它们照样成立：
+
+- **MCP stdio 子进程**：rmcp 启动它们时没有新 session，也没有新进程组，它们和 iota 共用控制终端，能直接写 `/dev/tty`。
+- **手动放到后台的 iota**（在 hc 终端里执行 `iota -m … &`）：它和终端里的交互 shell 共用终端，它启动的子进程也一样；它自己不探测、不上报（§2），但不会阻止别的进程写根记录。
+- 用户自己在 hc 终端里启动的其他 agent：本来就在这个终端上，不归 iota 管。
+
+在隔离 core 里测到（以下是 X-122 之前在 shell 工具子进程上的实测，现在仍适用于上面这些进程）：
 
 1. 子进程写的根记录**会**替换 iota 的记录。换成独立进程组、raw 模式，或在 iota 重绘的同时写，结果都一样。
 2. 子进程退出后**不会**恢复：记录一直是 `claude-code idle`，直到 iota 的下一次状态变化。
@@ -81,12 +89,12 @@ Claude Code（≥2.1.295，本机 2.1.325）写的是**根记录**：`state=…:
 4. 带 `id=…` 的记录不碰根记录。
 5. 时序：如果子进程在审批被应答的同一刻写，它的字节会先于 iota 的 `working` 落地（UI 循环要等下一轮才写），随即被 iota 覆盖。只有晚一点写，才会盖住 iota 的记录。
 
-在 iota 里，这个窗口从子进程写入开始，到 iota 的下一次状态变化结束，通常就是这一轮结束时报 `Idle`。`tests/host/hc.rs::a_child_writing_7501_replaces_the_record_until_the_next_state` 把这个行为钉住了：子进程的记录出现，`turn` 前进，轮结束后记录回到 `iota idle`。
+在 iota 里，这个窗口从子进程写入开始，到 iota 的下一次状态变化结束，通常就是这一轮结束时报 `Idle`。X-122 之前 `tests/host/hc.rs::a_child_writing_7501_replaces_the_record_until_the_next_state` 把这个行为钉住了（子进程的记录出现，`turn` 前进，轮结束后记录回到 `iota idle`），现在它已改写成上面那个测试。
 
 代价有两项：
 
 - 监督者的 `hc wait` 可能提前返回。
-- 一个**后台** job 里的子 agent，如果在 iota 的审批框打开时写了根记录（比如 `idle`），记录就不再是 `blocked`。`hc send` 因此不再拒绝，监督者的输入会打进审批框。
+- 一个后台进程（X-122 之前包括 shell 工具的后台 job，现在只剩 MCP 子进程和上面列的那些），如果在 iota 的审批框打开时写了根记录（比如 `idle`），记录就不再是 `blocked`。`hc send` 因此不再拒绝，监督者的输入会打进审批框。
 
 > **已被取代（2026-11-20，`docs/design/program-status.md` §6）。** `HC_TERMINAL_ID` 不再扣下，`<environment>` 也没有 `hc note` 这一行了。每次运行都给子进程 `IOTA_STATUS_SESSION=<自己的 session id>`（`getsid(0)`）；继承来的 id 等于自己 session 的运行在父进程的终端上，`program_status::probe_tty` 在往返之前就返回 `None`：不探测，也不写。嵌套的 `iota -m` 照样按环境规则认出 hc，读到 `hc terminal: <id>`，但一个字节都不写；模型的 shell 拿回了 terminal id，`hc run` 又能找到 parent。新开的 pane 是新的 session，里面的 worker 照常探测和上报。下面两段是旧做法的记录。
 
@@ -101,7 +109,7 @@ Claude Code（≥2.1.295，本机 2.1.325）写的是**根记录**：`state=…:
 
 - (a) 接受（现状）。代价是工具调用期间监督者可能看错状态，`hc wait` 可能提前返回。
 - (b) 每次工具调用结束后重发一次当前状态。这要绕开 Presenter 的去重，或者给 host 加一个"工具结束"信号；窗口缩短到单次调用的时长。
-- (c) 不让子进程拿到控制终端（`setsid`）。这会改 shell 工具和沙箱，而且会让需要 tty 的命令失效。
+- (c) 不让子进程拿到控制终端（`setsid`）。这会改 shell 工具和沙箱，而且会让需要 tty 的命令失效。**2026-12-08 对 shell 工具的子进程做了（X-122）**，起因是另一个问题：交互式 `zsh -ic` 抢走终端前台，导致 TUI 被停住。MCP 子进程没有覆盖。
 - (d) 用子记录：iota 写自己的根记录，期望子 agent 都用 `id`。这一点 iota 管不了，Claude Code 写的就是根记录。
 
 ## 5. 不做的，和告诉不了桌面 app 的
