@@ -467,40 +467,39 @@ async fn inside_hc_started_from_herdr_only_hc_hears() {
     );
 }
 
-/// The child-agent measurement (docs/design/herdr-core-host.md, risk 2), pinned: a command the model
-/// runs writes its own root record to the chat's tty — what an agent like Claude Code does — and it
-/// REPLACES iota's until iota's next state change, which is the end of the turn. Accepted in v1; this
-/// test says so, and turns red if hc or iota ever behave otherwise.
+/// The child-agent risk (docs/design/herdr-core-host.md §4), closed for the shell tool: a command the
+/// model runs that writes its own root record to the terminal — what an agent like Claude Code does —
+/// has no terminal to write it to. The shell tool starts it in a session of its own (DIVERGENCES X-122),
+/// so `/dev/tty` does not open, and the record is iota's from the approval to the end of the turn. Until
+/// 2026-12-08 the same write replaced iota's record until its next state, which this test pinned as
+/// accepted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_child_writing_7501_replaces_the_record_until_the_next_state() {
+async fn a_child_writing_7501_cannot_reach_the_terminal() {
     let Some(hc) = hc_binary() else { return };
     let port = crate::mock::start().expect("mock provider");
     let hcc = Core::start(hc, &config(port), &[]).await;
     hcc.spawn("chat", &script("")).await;
     hcc.until_state("chat", "idle").await;
-    // The second's wait is the agent starting up; a write in the same instant as the approval's answer
-    // lands BEFORE iota's own `working`, which the UI loop writes on its next pass, and is overwritten
-    // by it at once (measured).
-    let child =
-        r"runfg:sleep 1; printf '\033]7501;state=idle:app=claude-code\033\\' >/dev/tty; sleep 3";
+    // The second's wait is the agent starting up: a write in the same instant as the approval's answer
+    // would land before iota's own `working` and be overwritten at once, proving nothing.
+    let child = r"runfg:sleep 1; printf '\033]7501;state=idle:app=claude-code\033\\' 2>tty.err >/dev/tty; echo $? > tty.rc; sleep 2";
     let (code, out) = hcc.send("chat", child).await;
     assert_eq!(code, Some(0), "hc send: {out}");
     hcc.until_state("chat", "blocked").await;
-    let before = hcc.get("chat").await["turn"].as_u64().unwrap();
     hcc.run(&["keys", "chat", "enter"]).await;
-    let taken = hcc
-        .until("chat", "the child's record", |g| {
-            g["status"]["app"] == "claude-code"
-        })
-        .await;
-    assert_eq!(taken["status"]["state"], "idle", "{taken}");
-    assert!(
-        taken["turn"].as_u64().unwrap() > before,
-        "the child's idle did not end a turn for hc: {taken}"
-    );
-    // The turn ends after the call: iota's Idle is a new state, so it is reported and the record is
-    // iota's again.
-    hcc.until_state("chat", "idle").await;
+    // Every record seen until the turn ends is iota's.
+    hcc.until("chat", "the turn's end", |g| {
+        assert_eq!(
+            g["status"]["app"], "iota",
+            "the child's record reached hc: {g}"
+        );
+        g["status"]["state"] == "idle"
+    })
+    .await;
+    let rc = std::fs::read_to_string(hcc.cwd().join("tty.rc")).expect("the call wrote its status");
+    let err = std::fs::read_to_string(hcc.cwd().join("tty.err")).unwrap_or_default();
+    assert_ne!(rc.trim(), "0", "the child opened /dev/tty: {err}");
+    assert!(err.contains("/dev/tty"), "{err}");
     hcc.run(&["keys", "chat", "ctrl+d"]).await;
     hcc.until("chat", "the record cleared", |g| g["status"].is_null())
         .await;
@@ -595,8 +594,9 @@ async fn inside_tmux_inside_hc_the_terminal_keeps_the_progress() {
 }
 
 /// A shell-tool call that runs `iota -m` (the chat's child) leaves the chat's record alone: the child
-/// gets the terminal id AND the chat's `IOTA_STATUS_SESSION`, which is its own session, so it neither
-/// asks the tty nor reports, and the record is still the chat's `working` after the child is done.
+/// gets the terminal id AND the chat's `IOTA_STATUS_SESSION`, but it runs in a session of its own with
+/// no controlling terminal (DIVERGENCES X-122), so it cannot ask the tty and does not report, and the
+/// record is still the chat's `working` after the child is done.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_nested_headless_iota_leaves_the_chat_s_record() {
     let Some(hc) = hc_binary() else { return };
