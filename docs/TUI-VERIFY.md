@@ -230,6 +230,12 @@ owns, no drag protocol, no band, no budget. The one check replaces the old resid
 - [x] 自动化：scenario 44 **4b.3** `Ctrl+Z` (and `kill -TSTP`): the shell's prompt, a stopped
       job, the tty sane; `fg` brings the full screen back repainted at the size the window has
       now. Try it in your own shell, in tmux and in herdr.
+- [x] 自动化：scenario 62 **4b.5** A stop iota never saw (`kill -STOP <pid>` from another
+      terminal), then `fg`: the shell's lines are painted over, the frame, the conversation and the
+      draft are back, and typed keys reach the composer at once — no Enter needed. `kill -STOP`,
+      `bg`: nothing is drawn over the shell; `kill -STOP` again and `fg` takes the screen back. By
+      hand, also stop it from inside the shell's job (`kill -TTIN`) and `fg` it in zsh.
+      (fullscreen-tui.md, 作业控制)
 - [x] 自动化：scenario 47 **4b.4** Selection with `mouse: false`: no mouse reporting is asked for,
       the terminal's own selection works on the current screen only; across screens, write out
       with `Ctrl+O` first.
@@ -717,7 +723,7 @@ There is no second binary to run it against: the `tui-portable` fallback was rem
 `ui::runtime::screen`, part of `cargo test --workspace`) carries the sync-rule and resize byte
 proofs and the wide-rune pin from §2.
 
-That covers, under tmux only: §2 (20, 02, 39), §4 (38, 42), §4b (37, 41, 44), §5.1/5.2 (17), §6 (10, 21), §7.1/7.2 (14, 18), §8 (19), §8b except 8b.10 (15),
+That covers, under tmux only: §2 (20, 02, 39), §4 (38, 42), §4b (37, 41, 44, 62), §5.1/5.2 (17), §6 (10, 21), §7.1/7.2 (14, 18), §8 (19), §8b except 8b.10 (15),
 §8c except 8c.3/8c.6 (16), the app's half of §1.3/1.4 and 8b.9 (10, 04, 15), and the
 retryable error path — `retrying (attempt n/10)` on the status row, one recovery notice, a
 message queued during the backoff landing once, Ctrl+C during a backoff leaving no red block

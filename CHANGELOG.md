@@ -15,6 +15,14 @@ All notable changes to iota are recorded here. The same notes, rendered, are at
   their own: one that needs a terminal (a password prompt, `read </dev/tty`)
   fails at once with its own error, such as
   `/dev/tty: Device not configured`, instead of hanging until its timeout.
+- **`fg` brings the full screen back after any stop.** When iota was stopped
+  by something other than Ctrl+Z — reading the terminal after it lost the
+  foreground, or a `kill -STOP` — `fg` left it unusable: keys arrived only
+  after Enter and the screen was not redrawn. Every continue now takes the
+  terminal back: raw mode, paste, focus and mouse reporting, and the whole
+  screen repainted at the current size. Continued in the background (`bg`),
+  it leaves the terminal alone. `fg` from a shell no longer ends iota with
+  "the terminal hung up" either.
 
 ## 0.15.0 - 2026-12-06
 

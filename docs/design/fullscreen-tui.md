@@ -135,9 +135,25 @@ Status: **已实现并随 0.10.0 发布（2026-11-16；补全列表的浮层、�
 | UI 循环出错返回 | `TermGuard` 恢复终端 | 不写 |
 | 终端挂断（pty 关闭、`tmux kill-server`） | 已经没有终端可以恢复；`HangupWatch` 让进程在 2 秒内退出（L4 29、42 B） | 无处可写 |
 | Ctrl+Z 或 SIGTSTP，然后 `fg` | 先把终端交还（主屏、cooked、关闭粘贴和焦点），再 `SIGSTOP`；`fg` 之后重新接管，下一帧进入 alt 屏并**整屏重画**当时的尺寸（L4 44） | 不写；`fg` 后对话原样还在 |
+| 从外面停住（`SIGTTIN`、`SIGTTOU`、`kill -STOP`），然后 `fg` | 停之前什么都没交还；`fg` 之后按"作业控制"一节整个收回（L4 62）。`bg` 时什么都不写 | 不写；`fg` 后对话原样还在 |
 | SIGKILL | **无解**：不运行任何代码，终端停在 alt 屏和 raw 模式。用 `reset`（或 `tput rmcup; stty sane`）恢复 | 屏幕上没有，但会话日志里有 |
 
 凡是"不写"的情况，对话都不会丢：会话日志（`messages.jsonl`）每追加一批就同步一次，`iota resume` 会把整段对话载回缓冲，`/export` 能导出全文。
+
+## 作业控制：SIGCONT 之后终端不可信（tui-resume-reassert，owner 2026-12-08）
+
+**规则**：每一次 SIGCONT 都当作"终端状态不可信，重新接管"（helix、lazygit 的做法）。`TuiHandle::job_control` 把 SIGTSTP 转成 `UiMsg::Suspend`、SIGCONT 转成 `UiMsg::Resumed`；循环在画帧之前调用 `Term::reassert`：
+
+1. **先问前台**：`tcgetpgrp(/dev/tty) == getpgrp()`（`tty::foreground`）。不是（用户敲了 `bg`）就**一个字节都不写**、不改任何模式，直接返回——后台改 termios 会被 `SIGTTOU` 停住，写屏会画在 shell 上。
+2. 是前台：`TCIFLUSH` 丢掉停着时敲进来的东西；**用 nix termios 直接**设 raw（`cfmakeraw`），不经过 crossterm——它缓存了"已经是 raw"，`enable_raw_mode` 会直接返回；重开括号粘贴和焦点上报；`Place::Alt` 退回 `Place::Main`，下一帧重新进入 alt 屏（鼠标上报随之重开）并整屏重画；重新读尺寸（`taken_back`）。
+
+**为什么**：Ctrl+Z 走的是自己的路（先 `lend` 再停，`fg` 后 `reclaim`），终端状态是 iota 自己交出去又拿回来的。但停止也可能来自外面——丢了前台之后读终端（`SIGTTIN`，2026-12-08 的事故，根因是 shell 子进程抢走前台，由 `shell-child-session` 处理）、`SIGTTOU`、`kill -STOP`。这时什么都没交还，shell 在 alt 屏上打印自己的提示，它的 `fg` 不保存作业的 tty 模式，直接以 cooked 模式继续 iota；crossterm 仍以为是 raw，于是字节要等回车才到，屏幕也没人重画。
+
+**幂等**：Ctrl+Z 的 `fg` 也会带来一个 SIGCONT，`reclaim` 已经跑过，`reassert` 再做一次只是多一次整屏重画。编辑器（Ctrl+G）占着终端时收到的 SIGCONT 只记一个标志，等编辑器退出、`reclaim` 之后才处理。
+
+**`HangupWatch` 与 `fg`**："可读但没有排队的字节"只有在**再问一次（零超时）仍然如此**时才算挂断。进程停在 `select` 里时，期间到达、又被 shell 读走的输入会让继续后的那次 `select` 报一次可读（macOS 实测，`hangup_tests::input_taken_while_stopped_is_not_a_hang_up`），以前这会让每次从 shell 里 `fg` 都以 "the terminal hung up" 退出；真正挂断的终端一直可读。
+
+**未覆盖**：如果停止发生在 crossterm 的阻塞 `read` **里面**（后台读终端 → `SIGTTIN`），`fg` 之后这个 read 在 cooked 模式下重启，要等到一整行才返回，循环在此之前处理不到 `Resumed`。L4 62 因此不在后台敲键。根治是下一层"每次读之前确认前台"（后台时不读，就不会停在读里）。
 
 ## 写出策略（Ctrl+O 与退出）
 
