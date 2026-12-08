@@ -177,10 +177,20 @@ impl HangupWatch {
             Self::DevTty(f) => f.as_fd(),
         };
         match readable(fd, timeout) {
-            Ok(true) if hung_up(fd)? => Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "the terminal hung up",
-            )),
+            // Readable with nothing queued is a hang-up only when it stays so. A wait the process
+            // was stopped in comes back readable ONCE for input that arrived meanwhile and someone
+            // else read — the shell, before its `fg` — and the next wait is quiet (macOS, measured
+            // 2026-12-08); a hung-up terminal stays readable.
+            Ok(true)
+                if hung_up(fd)?
+                    && matches!(readable(fd, Duration::ZERO), Ok(true))
+                    && hung_up(fd)? =>
+            {
+                Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "the terminal hung up",
+                ))
+            }
             Ok(_) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(()),
             Err(e) => Err(e),
@@ -190,6 +200,9 @@ impl HangupWatch {
 
 #[cfg(all(test, unix))]
 mod hangup_tests;
+
+#[cfg(all(test, unix))]
+mod resume_tests;
 
 /// A parked `read_input` caller (model.go `waiter`): replaced wholesale by a newer
 /// request; revoked eagerly by [`UiMsg::ReadCancel`] with the same id.
@@ -303,6 +316,10 @@ pub(crate) struct Model {
     /// only: a Windows console has no job control.
     #[cfg(unix)]
     pub(crate) suspend: bool,
+    /// The process was continued ([`UiMsg::Resumed`]): the loop takes the terminal back before the
+    /// next frame, when it is in the foreground (`Term::reassert`).
+    #[cfg(unix)]
+    pub(crate) resumed: bool,
     /// An idle Ctrl+D that found no reader parked — the REPL between a turn's end and its next
     /// `read_input` — answers that next read (tui-plan S4).
     pub(crate) pending_eof: bool,
@@ -437,6 +454,8 @@ impl Model {
             pending_eof: false,
             #[cfg(unix)]
             suspend: false,
+            #[cfg(unix)]
+            resumed: false,
             mouse: MouseState::default(),
             vis_h: 0,
             frame_map: FrameMap::default(),
@@ -713,6 +732,8 @@ impl Model {
                 self.suspend = true;
                 self.dirty = true;
             }
+            #[cfg(unix)]
+            UiMsg::Resumed => self.resumed = true,
             UiMsg::BusyOn(label) => {
                 self.busy = Some(BusyView {
                     label,
@@ -1425,6 +1446,16 @@ pub(crate) fn run_loop<W: Write, E: EventSource>(
                 Ok(msg) => m.apply(msg),
                 Err(_) => break, // empty (or the handle side is gone)
             }
+        }
+        // Continued after a stop: the terminal is taken back when it is ours — raw again, the modes
+        // on, the size read — and the frame below enters the alternate screen and paints every
+        // cell. In the background (`bg`) nothing is written.
+        #[cfg(unix)]
+        if std::mem::take(&mut m.resumed)
+            && !m.quit
+            && let Some(size) = term.reassert()?
+        {
+            m.taken_back(Some(size));
         }
         // A recorded resize is applied once the terminal is quiet; until then nothing below
         // writes a byte (the geometry may be moving under it).

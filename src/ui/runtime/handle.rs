@@ -213,43 +213,51 @@ pub(crate) fn start(opts: TuiOptions) -> io::Result<Tui> {
     install_panic_hook();
     let term = Term::new(Box::new(io::stdout), opts.mouse)?;
     let handle = spawn(term, CrosstermEvents::new(), width, height, Some(restore))?;
-    handle.suspend_on_sigtstp();
+    handle.job_control();
     // The probed tone is the loop's first message: the input shade follows it from frame one.
     handle.set_dark_background(opts.dark);
     Ok(Tui { handle })
 }
 
 impl TuiHandle {
-    /// Job control from outside: a SIGTSTP becomes the loop's [`UiMsg::Suspend`]
-    /// — the loop hands the terminal back before the process stops, which the default action would
-    /// not (it would stop with the alternate screen and raw mode still up). Ctrl+Z is a key in raw
-    /// mode and takes the same path (`keys.rs`). Needs the runtime `Tui::start` runs on; without one
-    /// SIGTSTP keeps its default action.
+    /// Job control from outside, each signal a loop message. SIGTSTP is [`UiMsg::Suspend`]: the loop
+    /// hands the terminal back before the process stops, which the default action would not (it
+    /// would stop with the alternate screen and raw mode still up); Ctrl+Z is a key in raw mode and
+    /// takes the same path (`keys.rs`). SIGCONT is [`UiMsg::Resumed`]: a stop the loop never saw —
+    /// `SIGTTIN`, `SIGTTOU`, `kill -STOP` — ends with the shell's `fg` handing the terminal over
+    /// cooked, so the loop takes it back whole (`Term::reassert`). Needs the runtime `Tui::start`
+    /// runs on; without one both signals keep their default actions.
     #[cfg(unix)]
-    fn suspend_on_sigtstp(&self) {
+    fn job_control(&self) {
+        use nix::sys::signal::Signal;
+        self.forward(Signal::SIGTSTP, || UiMsg::Suspend);
+        self.forward(Signal::SIGCONT, || UiMsg::Resumed);
+    }
+
+    /// Sends the loop `msg()` on every `sig`, until the loop is gone.
+    #[cfg(unix)]
+    fn forward(&self, sig: nix::sys::signal::Signal, msg: fn() -> UiMsg) {
         use tokio::signal::unix::{SignalKind, signal};
         let Ok(rt) = tokio::runtime::Handle::try_current() else {
             return;
         };
         let tx = self.tx.clone();
         rt.spawn(async move {
-            let Ok(mut tstp) = signal(SignalKind::from_raw(
-                nix::sys::signal::Signal::SIGTSTP as i32,
-            )) else {
+            let Ok(mut caught) = signal(SignalKind::from_raw(sig as i32)) else {
                 return;
             };
-            while tstp.recv().await.is_some() {
-                if tx.send(UiMsg::Suspend).is_err() {
+            while caught.recv().await.is_some() {
+                if tx.send(msg()).is_err() {
                     return;
                 }
             }
         });
     }
 
-    // No SIGTSTP off unix; the twin keeps the unix method's signature, so `self` goes unused.
+    // No job control off unix; the twin keeps the unix method's signature, so `self` goes unused.
     #[cfg(not(unix))]
     #[allow(clippy::unused_self)]
-    fn suspend_on_sigtstp(&self) {}
+    fn job_control(&self) {}
 }
 
 impl Ui for TuiHandle {

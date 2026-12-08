@@ -148,6 +148,14 @@ impl<W: Write> Term<W> {
         self.screen.reclaim(self.focus_on)
     }
 
+    /// Takes the terminal back after a stop from outside and `fg`, when it is ours to take
+    /// ([`Screen::reassert`]): `None` when this process is not in the foreground, and nothing is
+    /// written then.
+    #[cfg(unix)]
+    pub(crate) fn reassert(&mut self) -> io::Result<Option<Size>> {
+        self.screen.reassert(self.focus_on)
+    }
+
     /// Whether the view is scrolled back from the tail.
     pub(crate) fn view_paused(&self) -> bool {
         self.screen.paused()

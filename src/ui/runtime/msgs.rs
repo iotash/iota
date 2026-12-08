@@ -148,6 +148,11 @@ pub(crate) enum UiMsg {
     /// until `fg` (tui-plan S4). Unix only: a Windows console has no job control.
     #[cfg(unix)]
     Suspend,
+    /// The process was continued (SIGCONT, the full screen only): when the terminal's foreground is
+    /// this process again, the terminal's state is not trusted and is taken back whole
+    /// (`Term::reassert`) — the shell's `fg` after a stop from outside hands it over cooked.
+    #[cfg(unix)]
+    Resumed,
     /// Terminates the loop thread. `close()` flushes the region first, so the
     /// mailbox FIFO lands the flushed scrollback ahead of this (ui.go Close).
     Quit,

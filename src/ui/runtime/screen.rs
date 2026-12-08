@@ -611,13 +611,58 @@ impl<W: Write> Screen<W> {
         nix::sys::termios::tcflush(&tty, nix::sys::termios::FlushArg::TCIFLUSH)
             .map_err(io::Error::from)?;
         crossterm::terminal::enable_raw_mode()?;
+        self.modes_on(focus)?;
+        let (width, height) = crossterm::terminal::size()?;
+        Ok(Some(Size::new(width, height)))
+    }
+
+    /// Takes the terminal back after the process was stopped and continued from outside — `fg`
+    /// after a `SIGTTIN`, a `SIGTTOU`, a `kill -STOP` — with nothing lent ([`Screen::lend`]): the
+    /// shell's `fg` hands the terminal over cooked and with its own modes, so none of the
+    /// terminal's state is trusted (fullscreen-tui.md, 作业控制). When this process group is not
+    /// the terminal's foreground (a `bg`), nothing is written and nothing changes: `None`.
+    /// Otherwise what was typed meanwhile is dropped (`TCIFLUSH`), the tty goes raw — set here,
+    /// not through crossterm, which still holds raw mode on and would change nothing — bracketed
+    /// paste and focus reporting (when `focus`) go on, and the next frame enters the alternate
+    /// screen, mouse reporting with it, and paints every cell. Returns the terminal's size now
+    /// (a test's screen: the size it has, the terminal left alone). After [`Screen::reclaim`] —
+    /// a Ctrl+Z stop continues too — it costs one more full repaint and nothing else.
+    #[cfg(unix)]
+    pub(crate) fn reassert(&mut self, focus: bool) -> io::Result<Option<Size>> {
+        use nix::sys::termios::{FlushArg, SetArg, cfmakeraw, tcflush, tcgetattr, tcsetattr};
+        use std::os::fd::AsFd as _;
+
+        let size = if self.live {
+            let tty = std::fs::File::open("/dev/tty")?;
+            if !super::tty::foreground(tty.as_fd())? {
+                return Ok(None);
+            }
+            tcflush(&tty, FlushArg::TCIFLUSH).map_err(io::Error::from)?;
+            let mut mode = tcgetattr(&tty).map_err(io::Error::from)?;
+            cfmakeraw(&mut mode);
+            tcsetattr(&tty, SetArg::TCSANOW, &mode).map_err(io::Error::from)?;
+            let (width, height) = crossterm::terminal::size()?;
+            Size::new(width, height)
+        } else {
+            self.size()
+        };
+        if self.place == Place::Alt {
+            self.place = Place::Main;
+        }
+        self.last = None;
+        self.modes_on(focus)?;
+        Ok(Some(size))
+    }
+
+    /// Bracketed paste and focus reporting (when `focus`) on: what taking the terminal back
+    /// writes before the next frame.
+    #[cfg(unix)]
+    fn modes_on(&mut self, focus: bool) -> io::Result<()> {
         let mut seq = String::from("\x1b[?2004h");
         if focus {
             seq.push_str(super::osc::CSI_FOCUS_ON);
         }
-        self.write_raw(seq.as_bytes())?;
-        let (width, height) = crossterm::terminal::size()?;
-        Ok(Some(Size::new(width, height)))
+        self.write_raw(seq.as_bytes())
     }
 
     /// Back from a dump: the alternate screen again, cleared and repainted whole by the next draw.

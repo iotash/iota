@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 
 /// Where the child reports.
 const OUT: &str = "IOTA_TEST_WATCH_OUT";
-/// What the child is for: `quiet` (nothing is wrong), `key` (a key is typed) or `hangup` (the
-/// terminal will go away).
+/// What the child is for: `quiet` (nothing is wrong), `key` (a key is typed), `stale` (stopped
+/// while it waits, a key typed and taken by someone else meanwhile) or `hangup` (the terminal will
+/// go away).
 const MODE: &str = "IOTA_TEST_WATCH_MODE";
 const CHILD: &str = "ui::runtime::event_loop::hangup_tests::watch_child";
 
@@ -48,6 +49,15 @@ fn watch_child() {
             std::io::Read::read(&mut std::fs::File::open("/dev/tty").unwrap(), &mut key).unwrap();
         let _ = crossterm::terminal::disable_raw_mode();
         report(&out, &format!("{what} {:?} {took}", &key[..n]));
+    } else if mode.as_deref() == Some(OsStr::new("stale")) {
+        crossterm::terminal::enable_raw_mode().unwrap();
+        report(&ready_path(&out), &std::process::id().to_string());
+        // One long wait, as the idle loop's: the stop and the continue both land inside it.
+        let said = watch
+            .wait(Duration::from_secs(5))
+            .map_or_else(|e| format!("{:?}", e.kind()), |()| "Ok".to_owned());
+        let _ = crossterm::terminal::disable_raw_mode();
+        report(&out, &said);
     } else if mode.as_deref() == Some(OsStr::new("hangup")) {
         // The terminal going away sends this process (its session's leader) a SIGHUP: caught, so
         // the watch is what has to notice.
@@ -156,4 +166,53 @@ fn a_terminal_that_goes_away_is_a_hang_up() {
 
     let said = await_report(&out, Duration::from_secs(20)).expect("the child never reported");
     assert_eq!(said, "BrokenPipe");
+}
+
+/// `fg` after a stop from outside: the wait the process was stopped in comes back readable once for
+/// a key that arrived meanwhile and that someone else read (the shell, before its `fg`; here a flush
+/// from outside). That is no hang-up — the next wait is quiet — and the loop goes on.
+#[test]
+fn input_taken_while_stopped_is_not_a_hang_up() {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("watch");
+    let mut script = under_script(
+        CHILD,
+        &[(OUT, out.as_os_str()), (MODE, OsStr::new("stale"))],
+    );
+    let Some(pid) = await_report(&ready_path(&out), Duration::from_secs(20)) else {
+        let _ = script.kill();
+        let _ = script.wait();
+        panic!("the child never started watching");
+    };
+    let pid = Pid::from_raw(pid.parse().unwrap());
+    let ps = std::process::Command::new("ps")
+        .args(["-o", "tty=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let tty = format!("/dev/{}", String::from_utf8(ps.stdout).unwrap().trim());
+    std::thread::sleep(Duration::from_millis(200));
+    kill(pid, Signal::SIGSTOP).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let mut typed = script.stdin.take().unwrap();
+    typed.write_all(b"k").unwrap();
+    typed.flush().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let other = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(nix::fcntl::OFlag::O_NOCTTY.bits())
+        .open(&tty)
+        .unwrap();
+    nix::sys::termios::tcflush(&other, nix::sys::termios::FlushArg::TCIFLUSH).unwrap();
+    kill(pid, Signal::SIGCONT).unwrap();
+    // Held open until the child has reported: a closed stdin would end `script`.
+    let said = await_report(&out, Duration::from_secs(20));
+    let _ = script.kill();
+    let _ = script.wait();
+    assert_eq!(said.as_deref(), Some("Ok"), "{tty}");
 }

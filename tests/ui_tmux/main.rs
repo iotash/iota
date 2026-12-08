@@ -91,6 +91,7 @@
 //! | `59-composer-editor-picker.sh` | composer-editor-picker | — (no `editor:` in a fresh HOME, `$EDITOR` a stub: Ctrl+G opens the `Editor` list below the composer, the environment's row first and preselected, `Other…` last; `Other…` naming a missing command — a `⚠` line and the list back on `Other…`, nothing written; the environment's row — the draft edited and `~/.iota.yaml` holding `editor: stub-ed`, its other lines kept; the second Ctrl+G runs the editor with no list) |
 //! | `60-copy-joins.sh` | copy-joins | — (the `relayout` reply at 60 columns: a drag from the first item's number to the end of the row its text wraps onto, released, puts `1. listone has text … a little` on the clipboard as one line — the wrap's space back, the hanging indent gone) |
 //! | `61-copy-list.sh` | copy-joins round 3 | — (the `lists` reply at 60 columns, a loose bullet list with a wrapped item and a nested one: a drag over all its items copies `- ` lines, one `\n` between items, the spacer rows nothing, the wrapped item one line, the nested item two spaces in, no tab) |
+//! | `62-resume-reassert.sh` | tui-resume-reassert | — (iota under the pane's shell stopped from outside — `kill -STOP`, nothing handed back — and continued: `fg` repaints the alternate screen whole over the shell's line, the draft kept, bracketed paste on, keys reaching the composer without an Enter; `bg` writes nothing, the next read stops it (`SIGTTIN`), and `fg` takes the terminal back the same way) |
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -824,6 +825,14 @@ fn tmux_copy_joins() {
 #[test]
 fn tmux_copy_list() {
     run_scenario("61-copy-list.sh");
+}
+
+/// tui-resume-reassert: a stop the loop never saw (`kill -STOP`, a `SIGTTIN` after `bg`) ends with
+/// `fg` handing the terminal back cooked and written over; iota takes it back whole — the screen
+/// repainted, keys read raw — and from the background takes nothing.
+#[test]
+fn tmux_resume_reassert() {
+    run_scenario("62-resume-reassert.sh");
 }
 
 /// M2 (tui-plan §7) — a measurement, not a check: the bytes the tmux iota runs in sends to its own

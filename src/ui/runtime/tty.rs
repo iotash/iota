@@ -1,6 +1,7 @@
 //! Waiting on the terminal's descriptor without reading from it (unix). The startup round-trip
 //! (`super::osc::exchange`) reads a byte only once one is there; the loop's hang-up watch
 //! (`super::event_loop`) must tell a hung-up terminal from a live one before crossterm reads it.
+//! Taking the terminal back after a stop asks first whether it is ours to take ([`foreground`]).
 //!
 //! `select(2)`, not `poll(2)`: macOS's `poll` does not work on a device. On `/dev/tty` it returns
 //! at once with `POLLNVAL` whether the terminal is alive or gone, so a wait written with it is no
@@ -44,4 +45,11 @@ pub(crate) fn hung_up(fd: BorrowedFd<'_>) -> io::Result<bool> {
         Err(rustix::io::Errno::IO) => Ok(true),
         Err(e) => Err(e.into()),
     }
+}
+
+/// Whether this process's group is the terminal's foreground process group: only then may it read
+/// the terminal, or change its modes, without being stopped (`SIGTTIN`, `SIGTTOU`). After a `bg` it
+/// is not — the shell holds the foreground.
+pub(crate) fn foreground(fd: BorrowedFd<'_>) -> io::Result<bool> {
+    Ok(nix::unistd::tcgetpgrp(fd)? == nix::unistd::getpgrp())
 }

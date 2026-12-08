@@ -3233,3 +3233,66 @@ fn a_long_draft_grows_the_composer_to_a_third_of_the_screen() {
     assert_eq!(&g[2..4], &want[6..], "2 rows on 6, the cursor's:\n{dump}");
     lh.quit_and_join(Duration::from_secs(2));
 }
+
+/// `fg` after a stop the loop never saw (`SIGTTIN`, `kill -STOP`): the terminal comes back with the
+/// shell's state — here the main screen, mouse reporting off, the shell's lines on it — and
+/// [`UiMsg::Resumed`] takes it back whole: the alternate screen entered again, mouse reporting and
+/// bracketed paste on (the headless loop never wrote paste before: only the take-back did), focus
+/// reporting on, and every cell painted again — the screen exactly as it was before the stop. The
+/// same after a Ctrl+Z, whose own take-back ran first: the second one is a repaint, nothing more.
+/// (The live screen's `TCIFLUSH`, raw mode and foreground check are `resume_tests`'.)
+#[cfg(unix)]
+#[test]
+fn a_resume_takes_the_terminal_back_and_paints_every_cell() {
+    use crate::ui::runtime::osc::CSI_FOCUS_ON;
+    use crate::ui::runtime::screen::MOUSE_ON;
+
+    let lh = start_loop_mouse(true);
+    assert!(lh.wait_until(Duration::from_secs(2), |h| h.contents().contains('─')));
+    lh.region
+        .lock()
+        .unwrap()
+        .commit((0..12).map(|i| format!("line-{i:02}")).collect());
+    assert!(lh.wait_until(Duration::from_secs(2), |h| h.contents().contains("line-11")));
+    lh.sync();
+    let before = grid(&parse(&lh.buf));
+
+    for stop in [None, Some(UiMsg::Suspend)] {
+        if let Some(msg) = stop {
+            lh.tx.send(msg).unwrap();
+            lh.sync();
+        }
+        // What the shell did with the terminal meanwhile.
+        {
+            let mut shell = lh.buf.clone();
+            std::io::Write::write_all(
+                &mut shell,
+                b"\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[?1049l\
+                  \r\nzsh: suspended (tty input)  iota\r\n% fg\r\n",
+            )
+            .unwrap();
+        }
+        let mark = lh.buf.bytes().len();
+        assert!(!parse(&lh.buf).screen().alternate_screen());
+        lh.tx.send(UiMsg::Resumed).unwrap();
+        lh.sync();
+
+        let bytes = lh.buf.bytes();
+        let after = String::from_utf8_lossy(&bytes[mark..]).into_owned();
+        for (what, seq) in [
+            ("the alternate screen", "\x1b[?1049h"),
+            ("mouse reporting", std::str::from_utf8(MOUSE_ON).unwrap()),
+            ("bracketed paste", "\x1b[?2004h"),
+            ("focus reporting", CSI_FOCUS_ON),
+        ] {
+            assert!(after.contains(seq), "{what} not asked for again: {after:?}");
+        }
+        let p = parse(&lh.buf);
+        let s = p.screen();
+        assert!(s.alternate_screen());
+        assert!(s.bracketed_paste());
+        assert_ne!(s.mouse_protocol_mode(), vt100::MouseProtocolMode::None);
+        assert_eq!(grid(&p), before, "not every cell painted again");
+    }
+    lh.quit_and_join(Duration::from_secs(2));
+}
