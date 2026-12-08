@@ -18,10 +18,10 @@
 //! detector sits BEFORE herdr's (`super::DETECTORS`): an hc terminal started from a herdr pane inherits
 //! the pane's `HERDR_*`, and reporting to that pane would be the wrong surface.
 //!
-//! **Children get the id.** A nested `iota` — the chat's shell tool or an MCP server ran it — sees
-//! `HC_TERMINAL_ID` and detects hc, but it is in the chat's session (`IOTA_STATUS_SESSION`,
-//! `super::program_status`): the terminal is not asked, so the identity comes from the environment rule
-//! and nothing is written over the chat's record. The model's shell keeps its terminal id, so `hc run`
+//! **Children get the id.** A nested `iota` sees `HC_TERMINAL_ID` and detects hc, but the terminal is
+//! not asked: one the shell tool ran has no controlling terminal (`crate::shell::exec::spawn`), and one an
+//! MCP server ran is in the chat's session (`IOTA_STATUS_SESSION`, `super::program_status`). So the
+//! identity comes from the environment rule and nothing is written over the chat's record. The model's shell keeps its terminal id, so `hc run`
 //! finds its parent.
 //!
 //! **What it does not do.** No state, no clear, no in-band writer: those are the terminal's

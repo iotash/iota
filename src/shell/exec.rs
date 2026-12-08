@@ -1,5 +1,5 @@
-//! Process execution (internal/shell/shell.go + `proc_unix.go`): one interpreter child in its own process
-//! group, combined stdout/stderr, cancellation and timeout by `killpg(SIGKILL)`, then the output caps.
+//! Process execution (internal/shell/shell.go + `proc_unix.go`): one interpreter child in a session of its
+//! own, combined stdout/stderr, cancellation and timeout by `killpg(SIGKILL)`, then the output caps.
 //!
 //! WHICH interpreter is `crate::shell::interp`'s question, asked here once per call the way Go asked
 //! `exec.LookPath` once per call: `bash -c` on Unix, and on Windows the first of Git Bash, PowerShell and
@@ -7,15 +7,16 @@
 //! program plus the arguments that precede the script.
 //!
 //! Two stages, both driven by the job registry (`crate::shell::jobs`), which is the only caller: [`spawn`]
-//! starts the child (sandbox, working directory, `setpgid`, one log file for fd 1 and fd 2), and
+//! starts the child (sandbox, working directory, `setsid`, one log file for fd 1 and fd 2), and
 //! [`Started::wait`] supervises it (deadline, cancellation, `killpg`, the bounded reap). The output is never
 //! collected here — the file has it, and [`read_capped`] reads it back under the caps.
 //!
 //! Two of those stages are the OS's, not ours, so they are the only things this module forks by platform
-//! (`Child`, `spawn_supervised`, `Started::kill_tree`, `kill_group`): Unix keeps `setpgid` +
-//! `killpg(SIGKILL)` verbatim, Windows gets the twin primitive — a Job Object, whose `TerminateJobObject`
-//! kills the whole tree — through `process-wrap`. Everything else (the caps, the single combined log, the
-//! deadline, the bounded reap) is the same code on both.
+//! (`spawn_supervised`, `Started::kill_tree`, `kill_group`), both through `process-wrap`: Unix starts the
+//! child in a new session (`setsid`; Go's `setpgid` until 2026-12-08, X-122) and kills it with
+//! `killpg(SIGKILL)`, Windows gets the twin primitive — a Job Object, whose `TerminateJobObject` kills the
+//! whole tree. Everything else (the caps, the single combined log, the deadline, the bounded reap) is the
+//! same code on both.
 
 use std::{
     path::{Path, PathBuf},
@@ -27,13 +28,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::app::env::ChildEnv;
 
-/// The supervised child: a plain tokio child in its own process group on Unix, and on Windows one wrapped in
-/// a Job Object by `process-wrap`. Both answer `id`, `wait` and `start_kill` the same way, so only the
+/// The supervised child, as `process-wrap` hands it back: the leader of a session of its own on Unix, a
+/// process in a Job Object on Windows. Both answer `id`, `wait` and `start_kill` the same way, so only the
 /// functions named in the module doc ever have to know which is which.
-#[cfg(unix)]
-type Child = tokio::process::Child;
-/// The supervised child — see the Unix twin above.
-#[cfg(windows)]
 type Child = Box<dyn process_wrap::tokio::ChildWrapper>;
 
 /// Byte cap of the captured output.
@@ -115,7 +112,8 @@ pub enum SpawnFail {
     Failed(ShellError),
 }
 
-/// A started child: the handle to wait on and its process-group leader.
+/// A started child: the handle to wait on and its pid — on Unix the leader of its session and so of its
+/// process group.
 pub struct Started {
     child: Child,
     /// The group leader — what `kill_group` signals. Public so a supervisor outside this module (the job
@@ -143,7 +141,7 @@ pub enum Outcome {
     Failed(ShellError),
 }
 
-/// Starts `opts.command` under the resolved interpreter, in its own process group, with fd 1 and fd 2 both
+/// Starts `opts.command` under the resolved interpreter, in a session of its own, with fd 1 and fd 2 both
 /// appended to `log` — UNCAPPED; [`read_capped`] caps it when it reads it back (shell.go:69-96). The order of the refusals is Go's: no interpreter → sandbox → a done
 /// token → the spawn itself. The child inherits the process environment minus what `child_env` withholds;
 /// under the sandbox the wrapper is what inherits it, and it hands its own environment on.
@@ -285,12 +283,24 @@ async fn deadline(d: Option<Duration>) {
     }
 }
 
-/// Starts the child in its own process group (`setpgid`, `proc_unix.go:21`), so cancellation kills the whole
-/// tree and not just the `bash` wrapper.
+/// Starts the child as the leader of a new session (`setsid`), which makes it the leader of a new process
+/// group too: cancellation kills the whole tree (`killpg`), not just the `bash` wrapper, as Go's `setpgid`
+/// (`proc_unix.go:21`) did. The session is what `setpgid` alone did not give: no controlling terminal. A
+/// child in iota's session could open `/dev/tty`, and an interactive `zsh -ic` that is not a group leader
+/// (`true; zsh -ic …`) blocks `SIGTTOU`, takes the terminal's foreground and leaves it on a dead group when
+/// it exits — the full-screen TUI then stops on its next read. Without a controlling terminal `/dev/tty`
+/// is `ENXIO` and `tcsetpgrp` `ENOTTY`, so a command that needs a terminal fails at once with its own error
+/// instead of hanging until the timeout (Codex and Claude Code start their tool commands the same way).
+/// `setsid` is `EPERM` for a group leader, so it replaces `process_group(0)` rather than joining it, and it
+/// goes through `process-wrap` because it must run between `fork` and `exec` — a `pre_exec`, which
+/// `#![forbid(unsafe_code)]` keeps out of this crate.
 #[cfg(unix)]
-fn spawn_supervised(mut cmd: tokio::process::Command) -> std::io::Result<Child> {
-    cmd.process_group(0);
-    cmd.spawn()
+fn spawn_supervised(cmd: tokio::process::Command) -> std::io::Result<Child> {
+    use process_wrap::tokio::{CommandWrap, ProcessSession};
+
+    let mut wrap = CommandWrap::from(cmd);
+    wrap.wrap(ProcessSession);
+    wrap.spawn()
 }
 
 /// The Windows twin of `setpgid`: the child is assigned to a Job Object, which owns every process it goes on
@@ -711,5 +721,183 @@ mod tests {
         }
         assert!(find_in_path("iota-definitely-not-a-binary").is_none());
         assert!(find_in_path("/definitely/not/a/binary").is_none());
+    }
+
+    /// Runs `command` through [`super::spawn`] the way the shell tool does (no sandbox, a 10 s deadline)
+    /// and reads its output back.
+    #[cfg(unix)]
+    fn run(command: &str) -> (super::Outcome, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let log_path = dir.path().join("log");
+        let log = std::fs::File::create(&log_path).unwrap();
+        let opts = super::Options {
+            command: command.to_owned(),
+            dir: std::path::PathBuf::new(),
+            timeout: Some(std::time::Duration::from_secs(10)),
+            sandbox: None,
+        };
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let outcome = rt.block_on(async {
+            let Ok(mut started) =
+                super::spawn(&cancel, &opts, log, &crate::app::env::ChildEnv::default())
+            else {
+                panic!("spawn refused {command:?}");
+            };
+            started.wait(&cancel, opts.timeout).await
+        });
+        (outcome, super::read_capped(&log_path).unwrap_or_default())
+    }
+
+    /// Whether this process's group is the controlling terminal's foreground group, asked of
+    /// `/dev/tty` itself.
+    #[cfg(unix)]
+    fn in_the_foreground() -> Result<bool, String> {
+        let tty = std::fs::File::open("/dev/tty").map_err(|e| format!("/dev/tty: {e}"))?;
+        let fg = nix::unistd::tcgetpgrp(&tty).map_err(|e| format!("tcgetpgrp: {e}"))?;
+        Ok(fg == nix::unistd::getpgrp())
+    }
+
+    /// Where a child test run under `script(1)` reports.
+    #[cfg(unix)]
+    const SESSION_OUT: &str = "IOTA_TEST_SHELL_SESSION_OUT";
+
+    /// Runs `child_test` under `script(1)` — a real controlling terminal, this test binary its
+    /// foreground group — and returns what it reported.
+    #[cfg(unix)]
+    fn under_a_terminal(child_test: &str) -> String {
+        use crate::ui::testutil::{await_report, under_script};
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("report");
+        let mut script = under_script(child_test, &[(SESSION_OUT, out.as_os_str())]);
+        let said = await_report(&out, std::time::Duration::from_secs(30));
+        let _ = script.kill();
+        let _ = script.wait();
+        said.unwrap_or_else(|| panic!("{child_test} never reported: it is stopped or hung"))
+    }
+
+    /// The child half of [`a_shell_child_cannot_open_the_terminal`].
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "the child of a_shell_child_cannot_open_the_terminal"]
+    fn no_tty_child() {
+        let Some(out) = std::env::var_os(SESSION_OUT) else {
+            return;
+        };
+        let said = match in_the_foreground() {
+            Ok(true) => {
+                let (outcome, output) = run(": </dev/tty");
+                format!("{outcome:?}\n{output}")
+            }
+            other => format!("not a foreground test: {other:?}"),
+        };
+        crate::ui::testutil::report(std::path::Path::new(&out), &said);
+    }
+
+    /// A shell child runs in a session of its own (`setsid`), with no controlling terminal: even from a
+    /// process that has one, `/dev/tty` cannot be opened, and the command fails at once with the
+    /// interpreter's own words for it — where it once opened iota's terminal (exit 0 here).
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_child_cannot_open_the_terminal() {
+        let said = under_a_terminal("shell::exec::tests::no_tty_child");
+        let (outcome, output) = said.split_once('\n').unwrap_or((&said, ""));
+        assert!(
+            outcome.starts_with("Exited(") && outcome != "Exited(0)",
+            "{said}"
+        );
+        assert!(
+            output.contains("/dev/tty"),
+            "the error names the terminal: {said}"
+        );
+    }
+
+    /// The child half of [`an_interactive_zsh_leaves_the_terminal_where_it_was`].
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "the child of an_interactive_zsh_leaves_the_terminal_where_it_was"]
+    fn zsh_child() {
+        let Some(out) = std::env::var_os(SESSION_OUT) else {
+            return;
+        };
+        let said = match in_the_foreground() {
+            Ok(true) => {
+                let (outcome, output) = run("true; zsh -f -ic true; true");
+                match in_the_foreground() {
+                    Ok(true) => format!("kept {outcome:?}"),
+                    other => format!("lost {other:?} {outcome:?}\n{output}"),
+                }
+            }
+            other => format!("not a foreground test: {other:?}"),
+        };
+        crate::ui::testutil::report(std::path::Path::new(&out), &said);
+    }
+
+    /// The incident (2026-12-08): an interactive `zsh` that is not its group's leader blocks `SIGTTOU`,
+    /// makes itself the terminal's foreground group and, on exit, hands the foreground to its parent's
+    /// group — gone by the time the call ends, so the TUI is stopped by `SIGTTIN` on its next read. In a
+    /// session of its own zsh finds no terminal to take: the foreground is still the test's own.
+    #[cfg(unix)]
+    #[test]
+    fn an_interactive_zsh_leaves_the_terminal_where_it_was() {
+        if find_in_path("zsh").is_none() {
+            eprintln!(
+                "skipped: an_interactive_zsh_leaves_the_terminal_where_it_was needs zsh on PATH"
+            );
+            return;
+        }
+        let said = under_a_terminal("shell::exec::tests::zsh_child");
+        assert_eq!(said, "kept Exited(0)");
+    }
+
+    /// The session's leader is its process group's leader too, so `kill_group` (the cancel and timeout
+    /// path) still reaches a grandchild the command left running in the background.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn killing_a_started_child_reaches_what_it_started() {
+        use std::time::{Duration, Instant};
+
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let log = std::fs::File::create(dir.path().join("log")).unwrap();
+        let opts = super::Options {
+            command: format!("sleep 30 & echo $! > '{}'; wait", pid_file.display()),
+            dir: std::path::PathBuf::new(),
+            timeout: None,
+            sandbox: None,
+        };
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let Ok(mut started) =
+            super::spawn(&cancel, &opts, log, &crate::app::env::ChildEnv::default())
+        else {
+            panic!("spawn refused");
+        };
+        let until = Instant::now() + Duration::from_secs(10);
+        let grandchild = loop {
+            let read = std::fs::read_to_string(&pid_file).unwrap_or_default();
+            if let Ok(pid) = read.trim().parse::<i32>() {
+                break nix::unistd::Pid::from_raw(pid);
+            }
+            assert!(
+                Instant::now() < until,
+                "the command never started its sleep"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+
+        cancel.cancel();
+        assert_eq!(started.wait(&cancel, None).await, super::Outcome::Cancelled);
+        let until = Instant::now() + Duration::from_secs(5);
+        while nix::sys::signal::kill(grandchild, None).is_ok() {
+            assert!(
+                Instant::now() < until,
+                "the background sleep outlived the kill"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 }

@@ -23,9 +23,10 @@
 //!
 //! **One reporter per controlling terminal.** Every run gives its children [`STATUS_SESSION`] = its
 //! session id ([`session`], `getsid(0)`), and a run whose own session id equals the one it inherited is
-//! on the terminal of the run that started it — an `iota -m` the chat's shell tool or an MCP server ran:
-//! [`probe_tty`] returns `None` before a byte is written, so it neither asks nor reports, and the
-//! parent's record stays. A worker in a terminal of its own (a new pane is a new session), or a run with
+//! on the terminal of the run that started it — an `iota -m` an MCP server ran: [`probe_tty`] returns
+//! `None` before a byte is written, so it neither asks nor reports, and the parent's record stays. One the
+//! shell tool ran never gets that far: it has a session of its own and no controlling terminal
+//! (`crate::shell::exec::spawn`), so `/dev/tty` does not open and the probe is `None` all the same. A worker in a terminal of its own (a new pane is a new session), or a run with
 //! no inherited id, asks as usual. A session, not a flag: a controlling terminal belongs to one.
 //!
 //! **The writer.** Interactively the bytes go through the facade ([`InBand::write_through`], given by

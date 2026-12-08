@@ -1,4 +1,4 @@
-//! Process execution (internal/shell): one interpreter child in its own process group with a combined output
+//! Process execution (internal/shell): one interpreter child in a session of its own with a combined output
 //! log read back under caps (`exec`), sandboxed with Seatbelt on macOS / bwrap on Linux when available
 //! (`sandbox`), plus the run's registry every call runs through (`jobs`). WHICH interpreter — `bash -c` on Unix,
 //! Git Bash / PowerShell / `cmd.exe` on Windows — is `interp`, and whether a command line is iota itself

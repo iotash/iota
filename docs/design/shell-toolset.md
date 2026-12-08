@@ -188,7 +188,7 @@ command is a job rather than a held turn, so there is none (DIVERGENCES X-06,
 2026-09-23; the 600 s default and the 3600 ceiling of 2026-09-05 are gone).
 
 `"background": true` takes the command out of the round entirely: the same
-spawn, the same sandbox, the same `setpgid` and the same `timeout`, but fd 1
+spawn, the same sandbox, the same `setsid` and the same `timeout`, but fd 1
 and fd 2 go to `<temp>/iota-jobs/<pid>/<id>.log` and the call returns at once
 with the job id, the pid and that path. Sixteen jobs per run. When one ends its
 exit status and (capped) output enter the conversation as a **notice** — the

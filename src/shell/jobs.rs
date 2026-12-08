@@ -2,7 +2,7 @@
 //! `background: true`, or a foreground call that ran past its wait (`SHELL_YIELD`, 20 s) and let go — and
 //! the completion notice each one produces.
 //!
-//! A job is an ordinary [`exec::spawn`] child — same sandbox, same `setpgid`, same `killpg` deadline — with
+//! A job is an ordinary [`exec::spawn`] child — same sandbox, same `setsid`, same `killpg` deadline — with
 //! its combined output going to a file, so the model's turn ends while the work continues. EVERY `shell` call starts in that shape ([`Jobs::run`]): the file is opened before
 //! the child, the call waits for the exit or the window, and a command still running at the window is
 //! adopted where it stands — an id, the file renamed after it, a supervisor — while the call answers with

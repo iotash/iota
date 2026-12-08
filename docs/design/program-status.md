@@ -248,9 +248,12 @@ needs another rule, and the nested run is a real threat to it — measured for h
 (`herdr-core-host.md` §4): a child that reports replaces the chat's record and its exit
 `clear` removes it.
 
-Two kinds of child exist. The shell tool's commands get a process group of their own
-(`shell/exec.rs:292`), so `round_trip` refuses them before a byte is written, and with
-§2's "`None` writes nothing" they are already safe. MCP stdio servers are spawned without
+Two kinds of child exist. The shell tool's commands run in a session of their own, with
+no controlling terminal (`shell::exec::spawn_supervised`, since 2026-12-08, DIVERGENCES
+X-122; until then a process group of their own in the chat's session): `/dev/tty` does
+not open (`ENXIO`), so `round_trip` fails before a byte is written, and with §2's
+"`None` writes nothing" they are safe. The rule below never matches them — their session
+id is not the chat's — and does not need to. MCP stdio servers are spawned without
 one (`mcp/transport.rs:477`): an `iota` started by a server is in the foreground group,
 would ask the tty the chat's event loop is reading, and would report.
 

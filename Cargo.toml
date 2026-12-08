@@ -67,6 +67,14 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "str
 # the streamable-HTTP transport is wrapped in) — `src/mcp/auth.rs` is the only module that names it, and
 # it brings `oauth2` 5 (no default features) + `url` into the binary, nothing else new to Cargo.lock.
 rmcp    = { version = "3.9", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest", "reqwest", "auth"] }
+# The shell tool's child tree (`src/shell/exec.rs`): watchexec's successor to `command-group`, the only
+# maintained crate that wraps a tokio `Command` in a platform's tree primitive. On Unix, `ProcessSession`
+# starts the child under `setsid` — a new session, no controlling terminal (decided 2026-12-08,
+# DIVERGENCES X-122) — which needs a `pre_exec`, and `#![forbid(unsafe_code)]` keeps that out of this
+# crate. rmcp's stdio transport already brought the crate in with its default features (`process-session`
+# among them), and both resolve to the same 10.x: the release binary went from 10833496 to 10858336
+# bytes (`scripts/size.sh`, macOS x86_64). The Windows features are below.
+process-wrap = { version = "10", default-features = false, features = ["tokio1", "process-session"] }
 # cli
 clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 # misc
@@ -147,13 +155,11 @@ nix = { version = "0.31", default-features = false, features = ["signal", "proce
 rustix = { version = "1.1", default-features = false, features = ["std"] }
 
 # Windows: a Job Object owns the child and every process it goes on to start, so `TerminateJobObject` is
-# `killpg` (Codex and Gemini CLI converged on the same primitive). `process-wrap` is watchexec's successor to
-# `command-group` and the only maintained crate that offers it behind a tokio `Command`; goose ships it.
+# `killpg` (Codex and Gemini CLI converged on the same primitive), through `process-wrap` (above); goose
+# ships it.
 # `windows` appears only to name `CREATE_NO_WINDOW` for process-wrap's own `CreationFlags` wrapper — a caret
 # range, deliberately, so it resolves to the SAME copy of the crate process-wrap builds against (an `=` pin
 # here would split the two the day process-wrap moves, and `PROCESS_CREATION_FLAGS` would stop type-checking).
-# (rmcp's stdio MCP transport carries process-wrap too; today both resolve to the same 10.x. The macOS and
-# Linux binaries — the ones under the size budget — never build ours at all.)
 [target.'cfg(windows)'.dependencies]
 process-wrap = { version = "10", default-features = false, features = ["tokio1", "job-object", "creation-flags", "tracing"] }
 windows = { version = "0.62", features = ["Win32_System_Threading"] }

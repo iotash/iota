@@ -3,6 +3,19 @@
 All notable changes to iota are recorded here. The same notes, rendered, are at
 <https://iota.sh/changelog>.
 
+## Unreleased
+
+### Fixed
+
+- **A command the agent runs can no longer take your terminal away.** An
+  interactive shell started by a tool command (`zsh -ic …` inside a longer
+  command line) could make itself the terminal's foreground and leave it
+  behind when it ended, and iota then stopped with
+  `zsh: suspended (tty input)`. Tool commands now run without a terminal of
+  their own: one that needs a terminal (a password prompt, `read </dev/tty`)
+  fails at once with its own error, such as
+  `/dev/tty: Device not configured`, instead of hanging until its timeout.
+
 ## 0.15.0 - 2026-12-06
 
 ### Changed
