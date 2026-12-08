@@ -8,7 +8,7 @@
 # `src/ui/osc.rs` spells and `src/ui/term.rs` emits on change actually leave the process —
 # and, at exit, that `Term::drop` cleans up after itself.
 #
-# The pane runs a bare `sh` first (`start_shell`) so the tap is attached BEFORE the binary
+# The pane runs a bare shell first (`start_shell`) so the tap is attached BEFORE the binary
 # starts: `start` launches iota as the session command, and a `pipe-pane` issued afterwards
 # races the startup bytes (mode 1004 is written before the first frame).
 #

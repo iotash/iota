@@ -227,7 +227,16 @@ start_provider() {
     _launch "$SCEN_TMP" "$kind" "$model" "$w" "$h" "$@"
 }
 
-# start_shell [width] [height] — a pane running a bare `sh`, cwd $SCEN_TMP.
+# start_shell [width] [height] — a pane running a bare `bash` (no rc files, no line editor, no
+# history file), cwd $SCEN_TMP.
+#
+# bash, not `sh`: a job stopped from outside (`kill -STOP`, scenario 62) leaves the terminal as it
+# had it — raw, no echo — and the shell must read `fg` from it. bash puts back the modes it saved
+# when a foreground job stops; dash (`sh` on Ubuntu) does not, reads a cooked line from a raw
+# terminal, never sees the `fg` (Enter is a CR with ICRNL off), and the job stays stopped.
+# `--noediting`: readline would write its own bracketed-paste switch (bash 5.1+), which the
+# scenarios read as iota's. `exec`: tmux runs the command through `$SHELL -c`, and with a dash
+# there `#{pane_pid}` would be the dash, not the bash whose jobs scenario 62 looks for.
 #
 # `start` launches the binary AS the session command, so a `pipe-pane` attached afterwards
 # races the startup bytes (mode 1004, the first frame). A scenario that must observe those
@@ -236,7 +245,7 @@ start_shell() {
     local w="${1:-80}" h="${2:-24}"
     tm kill-server >/dev/null 2>&1 || true
     _poll_until 20 'server_gone'
-    tm new-session -d -s s -x "$w" -y "$h" -c "$SCEN_TMP" "sh" || {
+    tm new-session -d -s s -x "$w" -y "$h" -c "$SCEN_TMP" "exec bash --norc --noprofile --noediting +o history" || {
         bad "tmux shell start"
         return 1
     }
