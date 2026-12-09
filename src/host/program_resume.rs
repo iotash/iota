@@ -15,6 +15,12 @@
 //! once, a new one with its first saved turn — and again when the id changes (`/new`, `/session`,
 //! `/save`); a repeat of the id last reported writes nothing ([`ResumeReporter::resumable`]).
 //!
+//! **Again after `fg`.** When the loop takes the terminal back after a stop (SIGCONT in the foreground),
+//! it writes the report of the session last reported again, dated now ([`ProgramResume::rewrite`]): the
+//! spec's "When to report" — in a last-write-wins terminal another program may have replaced the record
+//! meanwhile. Nothing for a session that never reported, nothing after the withdrawal, nothing in the
+//! background (`bg`), and nothing on the screen.
+//!
 //! **The withdrawal is the user's quit.** `clear=1` goes out when the user ends the chat
 //! ([`ResumeReporter::withdraw`], called by the loop on its normal exit paths only), never on a hang-up,
 //! a SIGTERM, a crash or a kill: those are what the report exists for.
@@ -34,7 +40,7 @@ use sha2::{Digest as _, Sha256};
 use crate::app::env::Env;
 use crate::host::{Host, InBand, ResumeReporter};
 use crate::sync::lock;
-use crate::ui::facade::Ui;
+use crate::ui::facade::{Rewrite, Ui};
 
 /// The variable a terminal that reads OSC 7577 sets: its presence is the feature, its value the token.
 pub(crate) const TOKEN: &str = "OSC7577_TOKEN";
@@ -128,26 +134,53 @@ pub(crate) fn for_terminal(env: &Env) -> Option<Box<dyn Host>> {
     Some(Box::new(ProgramResume::new(token, std::process::id())))
 }
 
-/// The terminal that offered the protocol: the token, and the facade the reports go through.
+/// The terminal that offered the protocol: what signs the reports, and the facade they go through.
 pub(crate) struct ProgramResume {
+    signer: Arc<Signer>,
+    /// The facade, once handed over.
+    ui: Mutex<Option<Arc<dyn Ui>>>,
+}
+
+/// The token, the owner and what was last reported — shared with the loop's rewrite after `fg`
+/// ([`ProgramResume::rewrite`]).
+struct Signer {
     /// The token. Never written, logged or stored; the type implements no `Debug`.
     token: String,
     /// The owning process: this one.
     pid: u32,
-    /// The facade, once handed over.
-    ui: Mutex<Option<Arc<dyn Ui>>>,
-    /// The id last reported, until the withdrawal.
-    reported: Mutex<Option<String>>,
+    /// The session last reported and its directory, until the withdrawal.
+    reported: Mutex<Option<(String, Option<String>)>>,
+}
+
+impl Signer {
+    /// A report of session `id` in `cwd`, dated now.
+    fn report(&self, id: &str, cwd: Option<&str>) -> Option<String> {
+        report(&self.token, self.pid, now(), &[PROGRAM, "resume", id], cwd)
+    }
 }
 
 impl ProgramResume {
     pub(crate) fn new(token: String, pid: u32) -> Self {
         Self {
-            token,
-            pid,
+            signer: Arc::new(Signer {
+                token,
+                pid,
+                reported: Mutex::new(None),
+            }),
             ui: Mutex::new(None),
-            reported: Mutex::new(None),
         }
+    }
+
+    /// What the loop writes again when it takes the terminal back after `fg`: the report of the
+    /// session last reported, dated now (the spec's "When to report": another program may have
+    /// replaced the record meanwhile) — `None` when nothing was reported, or after the withdrawal.
+    pub(crate) fn rewrite(&self) -> Rewrite {
+        let signer = Arc::clone(&self.signer);
+        Arc::new(move || {
+            let reported = lock(&signer.reported);
+            let (id, cwd) = reported.as_ref()?;
+            signer.report(id, cwd.as_deref())
+        })
     }
 
     /// Writes `seq` through the facade; without one it is dropped, and `false`.
@@ -178,29 +211,32 @@ impl Host for ProgramResume {
 
 impl ResumeReporter for ProgramResume {
     fn resumable(&self, id: &str, cwd: Option<&Path>) {
-        let mut reported = lock(&self.reported);
-        if reported.as_deref() == Some(id) {
+        let mut reported = lock(&self.signer.reported);
+        if reported.as_ref().is_some_and(|(last, _)| last == id) {
             return;
         }
         let cwd = cwd.and_then(Path::to_str);
-        let Some(seq) = report(&self.token, self.pid, now(), &[PROGRAM, "resume", id], cwd) else {
+        let Some(seq) = self.signer.report(id, cwd) else {
             tracing::debug!("program resume: session {id:?} cannot be reported");
             return;
         };
         if self.write(&seq) {
-            *reported = Some(id.to_owned());
+            *reported = Some((id.to_owned(), cwd.map(str::to_owned)));
         }
     }
 
     fn withdraw(&self) {
-        if lock(&self.reported).take().is_some() {
-            let _ = self.write(&withdrawal(&self.token, self.pid, now()));
+        if lock(&self.signer.reported).take().is_some() {
+            let s = &self.signer;
+            let _ = self.write(&withdrawal(&s.token, s.pid, now()));
         }
     }
 }
 
 impl InBand for ProgramResume {
+    /// The reports go through `ui` from now on, and `ui`'s loop writes the last one again after `fg`.
     fn write_through(&self, ui: Arc<dyn Ui>) {
+        ui.rewrite_on_resume(self.rewrite());
         *lock(&self.ui) = Some(ui);
     }
 }
@@ -482,5 +518,31 @@ mod tests {
         );
         assert_eq!(decoded(&w[1]).0[2], "bbbb");
         assert!(w[2].contains(":clear=1:mac="), "{:?}", w[2]);
+    }
+
+    /// The rewrite after `fg`: nothing before a report; after one, the same session's report again —
+    /// the same pid, argv and cwd, dated now; nothing after the withdrawal.
+    #[test]
+    fn the_rewrite_after_fg_is_the_last_report_dated_now() {
+        let h = ProgramResume::new(SPEC_TOKEN.to_owned(), 7);
+        let rewrite = h.rewrite();
+        assert_eq!(rewrite(), None, "a rewrite before any report");
+        let ui = ScriptedUi::new(Vec::new());
+        h.as_in_band()
+            .unwrap()
+            .write_through(Arc::clone(&ui) as Arc<dyn Ui>);
+        let r = h.as_resume_reporter().unwrap();
+        r.resumable("aaaa", Some(Path::new("/w d")));
+        let first = match ui.events().pop() {
+            Some(UiEvent::InBand(s)) => s,
+            other => panic!("{other:?}"),
+        };
+        let again = rewrite().expect("the last report again");
+        grammatical(&again).unwrap();
+        assert_eq!(decoded(&again), decoded(&first));
+        assert!(again.starts_with("\x1b]7577;pid=7:time="), "{again:?}");
+        assert!(!again.contains(SPEC_TOKEN));
+        r.withdraw();
+        assert_eq!(rewrite(), None, "a rewrite after the withdrawal");
     }
 }

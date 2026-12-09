@@ -153,6 +153,8 @@ pub(crate) enum UiMsg {
     /// (`Term::reassert`) — the shell's `fg` after a stop from outside hands it over cooked.
     #[cfg(unix)]
     Resumed,
+    /// A sequence to write again after each take-back ([`crate::ui::facade::Ui::rewrite_on_resume`]).
+    RewriteOnResume(crate::ui::facade::Rewrite),
     /// Terminates the loop thread. `close()` flushes the region first, so the
     /// mailbox FIFO lands the flushed scrollback ahead of this (ui.go Close).
     Quit,

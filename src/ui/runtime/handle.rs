@@ -571,6 +571,10 @@ impl Ui for TuiHandle {
         let _ = self.tx.send(UiMsg::InBand(seq.to_owned()));
     }
 
+    fn rewrite_on_resume(&self, rewrite: crate::ui::facade::Rewrite) {
+        let _ = self.tx.send(UiMsg::RewriteOnResume(rewrite));
+    }
+
     fn set_dark_background(&self, dark: bool) {
         let _ = self.tx.send(UiMsg::DarkBackground(dark));
     }

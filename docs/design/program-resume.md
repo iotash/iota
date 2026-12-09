@@ -21,7 +21,7 @@ window (60 s) from its clock. A report is a hint; the terminal's own trust rules
 |---|---|---|
 | Who reports | the interactive run, and only where `OSC7577_TOKEN` is non-empty; not a `-m` run (the command never builds the reporter), not a run in the session of the run that started it (`IOTA_STATUS_SESSION`, program-status.md §6) | `host::program_resume::for_terminal`, called by `cmd::interactive` |
 | What | `argv = iota, resume, <full session id>` — the bare name, so an upgrade that moves the binary does not break it; `cwd` = the directory the session's meta records (`meta.cwd`: the start directory, the project root in agent mode), left out when empty or not absolute | `ResumeReporter::resumable` |
-| When | once the bundle is on disk — a resumed session at start-up, a fresh one with its first saved turn — and again when the id changes (`/new`, `/session`, `/save`); one report per id; nothing for an ephemeral chat or a bot's session (`iota resume` refuses a bot's bundle) | `Repl::report_resume`, from `report_session` and `persist_turn` |
+| When | once the bundle is on disk — a resumed session at start-up, a fresh one with its first saved turn — and again when the id changes (`/new`, `/session`, `/save`); one report per id; nothing for an ephemeral chat or a bot's session (`iota resume` refuses a bot's bundle). **Again after `fg`** (round 2, PM 2026-12-09): when the loop takes the terminal back on `UiMsg::Resumed` (SIGCONT in the foreground), the last report is written again with a fresh `time` — same argv and cwd — before the frame that take-back paints; nothing if no report was made (or after the withdrawal), nothing after a `bg`, nothing on the screen | `Repl::report_resume`, from `report_session` and `persist_turn`; `ProgramResume::rewrite`, registered with the loop by `write_through` (`Ui::rewrite_on_resume`) |
 | Withdrawal | `clear=1` on the user's own ending only: idle Ctrl+C or Ctrl+D, `/exit`. Not on a closed facade (the pty hung up), SIGHUP, SIGTERM, an error, a crash, a kill — those are what the report is for, and the spec forbids the clear there. Only after a report was written | `Presenter::quit`, at the loop's exit |
 | Channel | the 7501 channel: the host hands the encoded sequence to the facade (`Ui::in_band`, renamed from `program_status` for both), the UI loop writes it between draws, before the frame of that iteration; no facade, no write | `ProgramResume::write` |
 | The token | read once from the environment, used for the mac, never written, logged or kept anywhere else; the type has no `Debug`. It stays in the environment children inherit (owner's decision 6) | — |
@@ -50,10 +50,9 @@ kernel drops with the dead process (session/lock.rs), so nothing needed fixing.
 
 ## Not done (out of scope or left to the PM)
 
-- **Re-reporting after the terminal comes back** (spec, "When to report": after a `fg`, or after a
-  child that inherited the token exits). One report per id was decided; a child iota run with the token
-  from the shell tool cannot report (no controlling terminal), but another program the user starts from
-  the shell tool could replace the record in a last-write-wins terminal.
+- **Re-reporting after a child that inherited the token exits** (spec, "When to report"; the `fg` half
+  is done). Another program the user starts from the shell tool could replace the record in a
+  last-write-wins terminal until the next `fg` or id change.
 - **Between `/new` and the new session's first saved turn** the terminal still holds the old id: a
   restart then brings back the old session, not an empty new one (which `iota resume` could not open).
 - **A bot's session** (`iota run <bot>`) reports nothing; its resume command would be the bot's run.

@@ -168,6 +168,10 @@ impl From<Vec<String>> for Refreshed {
 /// It owns its cache (the decoded images), hence `FnMut` + `Send`, not `Sync`.
 pub type PreviewFn = Box<dyn FnMut(usize, usize, usize) -> Vec<String> + Send>;
 
+/// What an in-band host writes again when the loop takes the terminal back after `fg`
+/// ([`Ui::rewrite_on_resume`]): a fresh sequence, or `None` for nothing.
+pub type Rewrite = std::sync::Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
 /// The terminal's native progress indicator (ui.go:66-79; OSC 9;4 on the ANSI host).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ProgressState {
@@ -1159,6 +1163,13 @@ pub trait Ui: Send + Sync {
     /// the order given and never deduplicated — every report replaces the terminal's record, so each
     /// one counts.
     fn in_band(&self, seq: &str);
+
+    /// Has the loop call `rewrite` each time it takes the terminal back after a stop and `fg` (SIGCONT
+    /// in the foreground), and write what it returns in band, before that iteration's frame — never in
+    /// the background, where nothing is taken back. A facade without job control ignores it.
+    fn rewrite_on_resume(&self, rewrite: Rewrite) {
+        let _ = rewrite;
+    }
 
     /// Re-shades the input rows for a between-turn background flip (chat/theme.go
     /// `applyCodeTheme`).

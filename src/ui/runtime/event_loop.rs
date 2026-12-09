@@ -298,6 +298,9 @@ pub(crate) struct Model {
     /// In-band reports not yet written (`UiMsg::InBand`: OSC 7501, OSC 7577), oldest first; the dirty
     /// branch writes them all, unconditionally — unlike a ping, a report is not gated on focus.
     pub(crate) in_band: Vec<String>,
+    /// What is written again, in band, each time the terminal is taken back after `fg`
+    /// (`UiMsg::RewriteOnResume`).
+    pub(crate) rewrites: Vec<crate::ui::facade::Rewrite>,
     /// Whether the terminal window has focus (model.go:118). Starts TRUE: a terminal that
     /// never reports focus never pings, which is Go's behaviour — whoever is already
     /// watching needs no bell.
@@ -446,6 +449,7 @@ impl Model {
             progress: ProgressState::None,
             notify: Vec::new(),
             in_band: Vec::new(),
+            rewrites: Vec::new(),
             focused: true,
             view_ops: Vec::new(),
             dumped: false,
@@ -734,6 +738,7 @@ impl Model {
             }
             #[cfg(unix)]
             UiMsg::Resumed => self.resumed = true,
+            UiMsg::RewriteOnResume(r) => self.rewrites.push(r),
             UiMsg::BusyOn(label) => {
                 self.busy = Some(BusyView {
                     label,
@@ -1456,6 +1461,10 @@ pub(crate) fn run_loop<W: Write, E: EventSource>(
             && let Some(size) = term.reassert()?
         {
             m.taken_back(Some(size));
+            // The in-band records another program may have replaced while the terminal was not ours
+            // (OSC 7577's report): written again, fresh, before the frame this take-back paints.
+            let again: Vec<String> = m.rewrites.iter().filter_map(|r| r()).collect();
+            m.in_band.extend(again);
         }
         // A recorded resize is applied once the terminal is quiet; until then nothing below
         // writes a byte (the geometry may be moving under it).

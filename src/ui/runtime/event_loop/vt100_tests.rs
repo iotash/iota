@@ -3408,3 +3408,105 @@ fn an_in_band_report_goes_out_once_between_frames_and_changes_nothing() {
     assert_eq!(shown(&parse(&lh.buf)), before, "the screen changed");
     lh.quit_and_join(Duration::from_secs(2));
 }
+
+/// OSC 7577 again after `fg` (docs/design/program-resume.md): a take-back (`UiMsg::Resumed`, in the
+/// foreground) before any report writes no report; after one, it writes the same session's report once
+/// more — the same argv and cwd, a later `time`, so a fresh mac — before the frame it repaints, and the
+/// screen comes back as it was.
+#[test]
+fn a_take_back_after_fg_writes_the_last_resume_report_again() {
+    use crate::host::Host as _;
+    use base64::Engine as _;
+
+    // A report's `time` and its decoded `argv` and `cwd`.
+    fn fields(seq: &str) -> (u64, Vec<String>, Option<String>) {
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let d = |v: &str| String::from_utf8(b64.decode(v).unwrap()).unwrap();
+        let body = seq
+            .strip_prefix("\x1b]7577;")
+            .and_then(|b| b.strip_suffix("\x1b\\"))
+            .unwrap();
+        let (mut time, mut argv, mut cwd) = (0, Vec::new(), None);
+        for (k, v) in body.split(':').filter_map(|p| p.split_once('=')) {
+            match k {
+                "time" => time = v.parse().unwrap(),
+                "argv" => argv = v.split(',').map(d).collect(),
+                "cwd" => cwd = Some(d(v)),
+                _ => {}
+            }
+        }
+        (time, argv, cwd)
+    }
+    let reports = |buf: &SharedBuf| -> Vec<String> {
+        text(buf)
+            .split("\x1b]7577;")
+            .skip(1)
+            .map(|r| format!("\x1b]7577;{}\x1b\\", r.split('\x1b').next().unwrap()))
+            .collect()
+    };
+
+    let lh = idle_loop();
+    let shown = |p: &vt100::Parser| (p.screen().contents(), p.screen().cursor_position());
+    let before = shown(&parse(&lh.buf));
+    let host = crate::host::program_resume::ProgramResume::new("tok".to_owned(), 7);
+    lh.tx.send(UiMsg::RewriteOnResume(host.rewrite())).unwrap();
+
+    // Never reported: the take-back writes none.
+    lh.tx.send(UiMsg::Resumed).unwrap();
+    lh.sync();
+    assert!(
+        reports(&lh.buf).is_empty(),
+        "a report for a session that never reported"
+    );
+
+    // The first report, as the facade hands it to the loop.
+    let ui = crate::testing::ScriptedUi::new(Vec::new());
+    host.as_in_band()
+        .unwrap()
+        .write_through(Arc::clone(&ui) as Arc<dyn crate::ui::facade::Ui>);
+    host.as_resume_reporter()
+        .unwrap()
+        .resumable("0123456789ab", Some(std::path::Path::new("/w")));
+    let first = ui
+        .events()
+        .into_iter()
+        .find_map(|e| match e {
+            crate::testing::UiEvent::InBand(s) => Some(s),
+            _ => None,
+        })
+        .unwrap();
+    lh.tx.send(UiMsg::InBand(first.clone())).unwrap();
+    lh.sync();
+    let (t1, argv1, cwd1) = fields(&first);
+    // The next second, so the rewrite's `time` is visibly its own.
+    while std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        <= t1
+    {
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    let mark = lh.buf.bytes().len();
+    lh.tx.send(UiMsg::Resumed).unwrap();
+    lh.sync();
+    let all = reports(&lh.buf);
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert_eq!(all[0], first);
+    let (t2, argv2, cwd2) = fields(&all[1]);
+    assert_eq!(
+        (argv2.as_slice(), cwd2.as_deref()),
+        (argv1.as_slice(), cwd1.as_deref())
+    );
+    assert_eq!(argv2, ["iota", "resume", "0123456789ab"]);
+    assert!(t2 > t1, "time {t2} is not fresh (first {t1})");
+    assert_ne!(all[1], first);
+    let after = String::from_utf8_lossy(&lh.buf.bytes()[mark..]).into_owned();
+    assert!(
+        after.contains(&all[1]),
+        "the rewrite is not this take-back's"
+    );
+    assert_eq!(shown(&parse(&lh.buf)), before, "the screen changed");
+    lh.quit_and_join(Duration::from_secs(2));
+}
