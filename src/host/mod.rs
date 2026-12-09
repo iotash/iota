@@ -17,9 +17,11 @@
 //! pane's lifecycle over its socket), the cmux multiplexer (`cmux::CmuxHost`, driven through its CLI) —
 //! all four detected from the environment — and the terminal's own hosts, which the command puts after
 //! the detected one: the Program Status Protocol writer (`program_status::ProgramStatus`, OSC 7501 in
-//! band — the one [`InBand`] host, built where the terminal accepted the query and the detected host, if
-//! any, reports no state itself; docs/design/program-status.md) in front of the plain ANSI terminal ([`ansi::AnsiHost`],
-//! the fallback an interactive chat always appends).
+//! band, built where the terminal accepted the query and the detected host, if any, reports no state
+//! itself; docs/design/program-status.md), the Program Resume Protocol writer
+//! (`program_resume::ProgramResume`, OSC 7577 in band, built in an interactive run where the terminal
+//! set `OSC7577_TOKEN`; docs/design/program-resume.md) — the two [`InBand`] hosts — in front of the plain
+//! ANSI terminal ([`ansi::AnsiHost`], the fallback an interactive chat always appends).
 //!
 //! **The innermost host is exclusive** (decided 2026-09-21). Hosts nest — herdr runs inside a cmux
 //! window — and a pane inherits its environment from the process that spawned it: a herdr pane
@@ -73,6 +75,7 @@ pub(crate) mod background;
 pub(crate) mod cmux;
 pub(crate) mod hc;
 pub(crate) mod herdr;
+pub(crate) mod program_resume;
 pub(crate) mod program_status;
 pub(crate) mod rex;
 
@@ -146,6 +149,10 @@ pub trait Host: Send + Sync {
     fn as_session_reporter(&self) -> Option<&dyn SessionReporter> {
         None
     }
+    /// The resume-command capability.
+    fn as_resume_reporter(&self) -> Option<&dyn ResumeReporter> {
+        None
+    }
     /// The `<environment>` capability.
     fn as_environment(&self) -> Option<&dyn EnvironmentContributor> {
         None
@@ -179,7 +186,7 @@ pub trait MessageEnvelope: Send + Sync {
 /// writes the tty itself (a `-m` run has no facade); after it, every sequence goes through the facade,
 /// which writes it on the UI thread between draws.
 pub trait InBand: Send + Sync {
-    /// From now on, writes go through `ui` ([`Ui::program_status`]).
+    /// From now on, writes go through `ui` ([`Ui::in_band`]).
     fn write_through(&self, ui: Arc<dyn Ui>);
 }
 
@@ -214,6 +221,17 @@ pub trait SessionReporter: Send + Sync {
     /// starts with a bundle, when `/save` mints one, and when `/session` switches; never for an
     /// ephemeral chat.
     fn report_session(&self, id: &str, path: &Path);
+}
+
+/// Tells the terminal which command brings the chat back after the terminal restarts (OSC 7577,
+/// `program_resume`). The terminal's own capability, beside the session one: a multiplexer that takes
+/// the session ([`SessionReporter`]) does not take this.
+pub trait ResumeReporter: Send + Sync {
+    /// The chat comes back as session `id`, started in `cwd` (`None`: the terminal chooses). Called
+    /// whenever the session is settled on disk; a repeat of the id last reported writes nothing.
+    fn resumable(&self, id: &str, cwd: Option<&Path>);
+    /// The user ended the chat: there is nothing to bring back. Never called on a signal's wind-down.
+    fn withdraw(&self);
 }
 
 /// Tells the model where it runs: facts for the harness prompt's `<environment>` block.
@@ -420,8 +438,8 @@ impl Presenter {
     /// [`Self::new`] over a host [`detect`] already found: the command detects once, at assembly — the
     /// children's environment ([`ChildEnv`]) is needed before the presenter exists, by the shell tool and
     /// by the MCP servers that start connecting before the screen does — and hands the host over here,
-    /// followed by the terminal's hosts in order: `[ProgramStatus?, AnsiHost]` interactively,
-    /// `[ProgramStatus?]` in a `-m` run (the module doc).
+    /// followed by the terminal's hosts in order: `[ProgramStatus?, ProgramResume?, AnsiHost]`
+    /// interactively, `[ProgramStatus?]` in a `-m` run (the module doc).
     pub fn over(
         detected: Option<Box<dyn Host>>,
         terminal: Vec<Box<dyn Host>>,
@@ -556,6 +574,21 @@ impl Presenter {
     pub fn set_session(&self, id: &str, path: &Path) {
         if let Some(r) = self.core.hosts.iter().find_map(|h| h.as_session_reporter()) {
             r.report_session(id, path);
+        }
+    }
+
+    /// Tells the first [`ResumeReporter`] that the chat comes back as session `id` in `cwd`.
+    pub fn set_resumable(&self, id: &str, cwd: Option<&Path>) {
+        if let Some(r) = self.core.hosts.iter().find_map(|h| h.as_resume_reporter()) {
+            r.resumable(id, cwd);
+        }
+    }
+
+    /// The user ended the chat — not a signal, not a lost terminal: the first [`ResumeReporter`]
+    /// withdraws its report. Before [`Self::close`].
+    pub fn quit(&self) {
+        if let Some(r) = self.core.hosts.iter().find_map(|h| h.as_resume_reporter()) {
+            r.withdraw();
         }
     }
 
@@ -1327,16 +1360,16 @@ mod tests {
             .filter(|e| {
                 matches!(
                     e,
-                    UiEvent::ProgramStatus(_) | UiEvent::Progress(_) | UiEvent::Notify(_)
+                    UiEvent::InBand(_) | UiEvent::Progress(_) | UiEvent::Notify(_)
                 )
             })
             .collect();
         assert_eq!(
             events,
             vec![
-                UiEvent::ProgramStatus(report(Some(State::Busy))),
+                UiEvent::InBand(report(Some(State::Busy))),
                 UiEvent::Notify("iota: done".to_owned()),
-                UiEvent::ProgramStatus(report(None)),
+                UiEvent::InBand(report(None)),
             ]
         );
         assert_eq!(

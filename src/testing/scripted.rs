@@ -92,8 +92,8 @@ pub enum UiEvent {
     Progress(ProgressState),
     /// [`Ui::notify`] with the SANITIZED text.
     Notify(String),
-    /// [`Ui::program_status`] with the encoded sequence.
-    ProgramStatus(String),
+    /// [`Ui::in_band`] with the encoded sequence.
+    InBand(String),
     /// [`Ui::set_dark_background`].
     DarkBackground(bool),
     /// [`Ui::run_external`] with the program and its arguments (the double runs it, stdio closed).
@@ -706,8 +706,8 @@ impl Ui for ScriptedUi {
         self.record(UiEvent::Notify(sanitize_window_title(text)));
     }
 
-    fn program_status(&self, seq: &str) {
-        self.record(UiEvent::ProgramStatus(seq.to_owned()));
+    fn in_band(&self, seq: &str) {
+        self.record(UiEvent::InBand(seq.to_owned()));
     }
 
     fn set_dark_background(&self, dark: bool) {

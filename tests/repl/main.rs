@@ -33,6 +33,7 @@ mod jobs;
 #[cfg(unix)]
 mod messaging;
 mod new_session;
+mod program_resume;
 mod rate_limit;
 mod settings;
 mod skills;

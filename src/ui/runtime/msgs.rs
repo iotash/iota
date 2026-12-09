@@ -106,8 +106,8 @@ pub(crate) enum UiMsg {
     Progress(ProgressState),
     /// Attention ping text, already sanitized (model.go:217 notifyMsg).
     Notify(String),
-    /// One OSC 7501 program-status report, already encoded by the host (`Ui::program_status`).
-    ProgramStatus(String),
+    /// One in-band report (OSC 7501 or OSC 7577), already encoded by the host (`Ui::in_band`).
+    InBand(String),
     /// Re-shade the composer for a background flip.
     DarkBackground(bool),
     /// Ask the terminal for its background again (`Ui::requery_background`, `super::requery`): the

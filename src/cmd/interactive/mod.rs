@@ -367,9 +367,11 @@ pub(crate) async fn run_interactive(
     interactor.bind(Arc::clone(&ui));
 
     // chat/run.go:139 `host.NewPresenter(host.SystemEnv(), host.NewANSI(u), notify)`: the detected hosts
-    // plus the terminal's — the program-status writer when the terminal accepted, then the ANSI fallback
-    // over the live facade; `notify:` defaults to on (config.go, T-14). Both the host and the writer are
-    // the ones the assembly built (`ToolAssembly::{host, program_status}`): nothing has been reported yet.
+    // plus the terminal's — the program-status writer when the terminal accepted, the program-resume
+    // writer when it set `OSC7577_TOKEN` (an interactive run's alone: docs/design/program-resume.md),
+    // then the ANSI fallback over the live facade; `notify:` defaults to on (config.go, T-14). The host
+    // and the status writer are the ones the assembly built (`ToolAssembly::{host, program_status}`):
+    // nothing has been reported yet.
     let notify = settings.resolved.agent.notify.unwrap_or(true);
     // The same presenter shows the status row's whole-turn layer (docs/design/busy-span.md §3.5): one
     // computation for the host's state and the screen's.
@@ -378,6 +380,7 @@ pub(crate) async fn run_interactive(
             host,
             program_status
                 .into_iter()
+                .chain(crate::host::program_resume::for_terminal(&ctx.env))
                 .chain([Box::new(AnsiHost::new(Arc::clone(&ui))) as Box<dyn crate::host::Host>])
                 .collect(),
             notify,

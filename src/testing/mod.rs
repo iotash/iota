@@ -43,6 +43,12 @@ pub fn footing(
     }
 }
 
+/// The OSC 7577 reporter (`host::program_resume`) the interactive command builds for `env`, in front of the
+/// ANSI host: `None` without `OSC7577_TOKEN`.
+pub fn program_resume(env: &crate::app::env::Env) -> Option<Box<dyn crate::host::Host>> {
+    crate::host::program_resume::for_terminal(env)
+}
+
 /// Locks a fixture mutex, tolerating poisoning (a panicking test must not hide the state from the next assertion).
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     crate::sync::lock(m)

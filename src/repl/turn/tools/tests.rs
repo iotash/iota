@@ -2121,8 +2121,8 @@ impl Ui for OrderUi {
         self.inner.notify(text);
     }
 
-    fn program_status(&self, seq: &str) {
-        self.inner.program_status(seq);
+    fn in_band(&self, seq: &str) {
+        self.inner.in_band(seq);
     }
 
     fn set_dark_background(&self, dark: bool) {

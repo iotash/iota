@@ -3363,3 +3363,48 @@ fn a_narrow_status_row_keeps_the_turn_and_the_context() {
     );
     lh.quit_and_join(Duration::from_secs(2));
 }
+
+// ---------------------------------------------------------------------------
+// In-band reports (OSC 7501, OSC 7577): written between frames, the screen untouched
+// ---------------------------------------------------------------------------
+
+/// A program-resume report (OSC 7577, docs/design/program-resume.md) through the channel OSC 7501
+/// uses: its bytes appear once and whole; where they start the emulator shows the last frame as it was
+/// drawn (nothing of the next frame came first) and they move nothing; and the screen after it is the
+/// screen before it, cursor included.
+#[test]
+fn an_in_band_report_goes_out_once_between_frames_and_changes_nothing() {
+    let lh = idle_loop();
+    let shown = |p: &vt100::Parser| (p.screen().contents(), p.screen().cursor_position());
+    let before = shown(&parse(&lh.buf));
+    let seq = crate::host::program_resume::report(
+        "tok",
+        7,
+        1_795_543_200,
+        &["iota", "resume", "0123456789ab"],
+        Some("/w"),
+    )
+    .unwrap();
+    lh.tx.send(UiMsg::InBand(seq.clone())).unwrap();
+    lh.sync();
+
+    let bytes = lh.buf.bytes();
+    let starts: Vec<usize> = bytes
+        .windows(seq.len())
+        .enumerate()
+        .filter(|(_, w)| *w == seq.as_bytes())
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(starts.len(), 1, "written {} times", starts.len());
+    let mut p = vt100::Parser::new(24, 80, 500);
+    p.process(&bytes[..starts[0]]);
+    assert_eq!(
+        shown(&p),
+        before,
+        "a frame was under way when the report was written"
+    );
+    p.process(seq.as_bytes());
+    assert_eq!(shown(&p), before, "the report moved the screen");
+    assert_eq!(shown(&parse(&lh.buf)), before, "the screen changed");
+    lh.quit_and_join(Duration::from_secs(2));
+}

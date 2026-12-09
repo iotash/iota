@@ -133,9 +133,15 @@ pub(crate) fn probe_tty(env: &Env) -> Option<bool> {
     })
 }
 
+/// Whether `env`'s [`STATUS_SESSION`] is `own`: this run is on the terminal of the run that started it
+/// (the module doc). The program-resume writer keeps the same rule.
+pub(crate) fn nested(env: &Env, own: Option<&str>) -> bool {
+    own.is_some() && env.var(STATUS_SESSION).as_deref() == own
+}
+
 /// `ask`'s answer, or `None` without asking when `env`'s [`STATUS_SESSION`] is `own`.
 fn unless_nested(env: &Env, own: Option<&str>, ask: impl FnOnce() -> Option<bool>) -> Option<bool> {
-    if own.is_some() && env.var(STATUS_SESSION).as_deref() == own {
+    if nested(env, own) {
         tracing::debug!(
             "program status: in the session of the run that started this one, not asked"
         );
@@ -218,7 +224,7 @@ impl ProgramStatus {
             };
         }
         match &mut *sink {
-            Sink::Ui(ui) => ui.program_status(seq),
+            Sink::Ui(ui) => ui.in_band(seq),
             Sink::Write(w) => {
                 if let Err(e) = w.write_all(seq.as_bytes()).and_then(|()| w.flush()) {
                     tracing::debug!("program status: report not written: {e}");
@@ -343,8 +349,8 @@ mod tests {
         assert_eq!(
             ui.events(),
             vec![
-                UiEvent::ProgramStatus(report(Some(State::Busy))),
-                UiEvent::ProgramStatus(report(None)),
+                UiEvent::InBand(report(Some(State::Busy))),
+                UiEvent::InBand(report(None)),
             ]
         );
     }

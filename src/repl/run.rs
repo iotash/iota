@@ -278,6 +278,7 @@ impl Repl {
         if saved {
             self.session.persisted = self.conv.history.len();
             self.follow_socket();
+            self.report_resume();
         }
         if let Err(e) = res {
             self.handles
@@ -333,6 +334,23 @@ impl Repl {
             self.handles.pres.set_session(w.id(), w.dir());
         }
         self.follow_socket();
+        self.report_resume();
+    }
+
+    /// Tells the terminal how to bring the chat back (OSC 7577, docs/design/program-resume.md):
+    /// `iota resume <id>` in the directory the session records, once its bundle is on disk — a resumed
+    /// session at once, a fresh one with its first saved turn ([`Self::persist_turn`]). Nothing for an
+    /// ephemeral chat, and nothing for a bot's session, which `iota resume` does not open.
+    pub(crate) fn report_resume(&self) {
+        if self.conv.bot.is_some() {
+            return;
+        }
+        if let Some(w) = lock(&self.session.writer).as_ref().filter(|w| w.on_disk()) {
+            let cwd = &w.meta().cwd;
+            self.handles
+                .pres
+                .set_resumable(w.id(), (!cwd.is_empty()).then(|| std::path::Path::new(cwd)));
+        }
     }
 
     /// Points the chat's socket link at the bundle it writes into, once that bundle is on disk (`/save` and a
@@ -1293,6 +1311,11 @@ pub async fn run(params: RunParams) -> Result<(), ReplError> {
     // No other process may reach a chat that is gone: the socket and the bundle's link to it are removed.
     if let Some(served) = &repl.handles.inbound {
         served.close().await;
+    }
+    // The user's quit — an idle Ctrl+D or Ctrl+C, `/exit` — withdraws the resume report; a signal's
+    // wind-down (SIGHUP, SIGTERM: the terminal going away) or an error leaves it for the terminal.
+    if outcome.is_ok() && !root_cancel.is_cancelled() {
+        repl.handles.pres.quit();
     }
     // Go's `defer pres.Close()`: the hosts are cleared before the facade goes down.
     repl.handles.pres.close().await;
