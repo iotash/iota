@@ -5,6 +5,18 @@ All notable changes to iota are recorded here. The same notes, rendered, are at
 
 ## Unreleased
 
+### Added
+
+- **A terminal that offers the Program Resume Protocol (OSC 7577) can
+  bring your chat back after it restarts.** When `OSC7577_TOKEN` is set,
+  iota tells the terminal that `iota resume <session id>`, run in the
+  session's directory, resumes the chat. It says so once the session is
+  saved, and again after `/new` or `/session`. Quitting with Ctrl+D,
+  Ctrl+C or `/exit` withdraws it. A crash, a hang-up or the terminal
+  closing does not, because that is when the terminal needs it. Without
+  the variable nothing is sent. Whether to resume is the terminal's
+  choice.
+
 ### Changed
 
 - **The status row fits a narrow terminal instead of losing its right
