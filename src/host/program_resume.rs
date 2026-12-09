@@ -212,7 +212,6 @@ mod tests {
     use super::{PROGRAM, ProgramResume, TOKEN, for_terminal, report, withdrawal};
     use crate::app::env::Env;
     use crate::host::Host;
-    use crate::host::program_status::STATUS_SESSION;
     use crate::testing::{ScriptedUi, UiEvent};
     use crate::ui::facade::Ui;
     use base64::Engine as _;
@@ -427,7 +426,10 @@ mod tests {
         #[cfg(unix)]
         {
             let own = super::super::program_status::session().unwrap();
-            let nested = Env::fixed(&[(TOKEN, SPEC_TOKEN), (STATUS_SESSION, own.as_str())]);
+            let nested = Env::fixed(&[
+                (TOKEN, SPEC_TOKEN),
+                (crate::host::program_status::STATUS_SESSION, own.as_str()),
+            ]);
             assert!(for_terminal(&nested).is_none());
         }
     }
