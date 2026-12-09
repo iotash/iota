@@ -3413,6 +3413,7 @@ fn an_in_band_report_goes_out_once_between_frames_and_changes_nothing() {
 /// foreground) before any report writes no report; after one, it writes the same session's report once
 /// more — the same argv and cwd, a later `time`, so a fresh mac — before the frame it repaints, and the
 /// screen comes back as it was.
+#[cfg(unix)] // job control: `UiMsg::Resumed` is unix's
 #[test]
 fn a_take_back_after_fg_writes_the_last_resume_report_again() {
     use crate::host::Host as _;
