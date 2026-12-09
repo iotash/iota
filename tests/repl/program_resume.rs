@@ -245,31 +245,33 @@ async fn a_resumed_session_reports_at_once() {
     );
 }
 
-/// A hang-up — SIGHUP cancels the run's root token and the facade closes — is no quit: after the report,
-/// nothing more is written.
+/// A hang-up is no quit: after the report, nothing more is written — whether the signal's cancel of the
+/// run's root token reaches the loop first (then the facade closes), or the closed facade does.
 #[tokio::test]
 async fn a_hang_up_writes_nothing_more() {
-    let f = Fixture::new(Vec::new());
-    let cancel = f.cancel.clone();
-    let f = Fixture {
-        ui: ScriptedUi::new(vec![
-            input("q"),
-            Reply::Pause(Arc::new(move || cancel.cancel())),
-            Reply::Closed,
-        ]),
-        ..f
-    };
-    let w = f.writer();
-    let id = w.id().to_owned();
-    f.run(&token(), w).await;
-    let got: Vec<_> = f.written().iter().map(|s| decode(s)).collect();
-    assert_eq!(
-        got,
-        vec![Some((
-            resume(&id),
-            Some(f.cwd().to_string_lossy().into_owned())
-        ))]
-    );
+    for signalled in [true, false] {
+        let f = Fixture::new(Vec::new());
+        let cancel = f.cancel.clone();
+        let mut script = vec![input("q")];
+        if signalled {
+            script.push(Reply::Pause(Arc::new(move || cancel.cancel())));
+        }
+        script.push(Reply::Closed);
+        let f = Fixture {
+            ui: ScriptedUi::new(script),
+            ..f
+        };
+        let w = f.writer();
+        let id = w.id().to_owned();
+        f.run(&token(), w).await;
+        let got: Vec<_> = f.written().iter().map(|s| decode(s)).collect();
+        let cwd = Some(f.cwd().to_string_lossy().into_owned());
+        assert_eq!(
+            got,
+            vec![Some((resume(&id), cwd))],
+            "signalled: {signalled}"
+        );
+    }
 }
 
 /// A fresh session that never saves a turn is not on disk, and `iota resume` could not open it: no

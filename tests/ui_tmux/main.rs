@@ -92,6 +92,7 @@
 //! | `60-copy-joins.sh` | copy-joins | — (the `relayout` reply at 60 columns: a drag from the first item's number to the end of the row its text wraps onto, released, puts `1. listone has text … a little` on the clipboard as one line — the wrap's space back, the hanging indent gone) |
 //! | `61-copy-list.sh` | copy-joins round 3 | — (the `lists` reply at 60 columns, a loose bullet list with a wrapped item and a nested one: a drag over all its items copies `- ` lines, one `\n` between items, the spacer rows nothing, the wrapped item one line, the nested item two spaces in, no tab) |
 //! | `62-resume-reassert.sh` | tui-resume-reassert | — (iota under the pane's shell stopped from outside — `kill -STOP`, nothing handed back — and continued: `fg` repaints the alternate screen whole over the shell's line, the draft kept, bracketed paste on, keys reaching the composer without an Enter; `bg` writes nothing, the next read stops it (`SIGTTIN`), and `fg` takes the terminal back the same way) |
+//! | `63-program-resume.sh` | program-resume | — (`OSC7577_TOKEN` in the pane's shell, the bytes off `pipe-pane`: no report before the first saved turn, then one, decoding to `iota resume <the banner's id>` in the pane's directory, iota's pid, the mac verified; Ctrl+D writes `clear=1`, the token never written; a second chat's report, then `kill-server` (SIGHUP) writes no withdrawal; the reported argv run as a terminal would — bare `iota` on PATH, the reported directory — brings the session back with its question, and again after that run is SIGKILLed) |
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -833,6 +834,13 @@ fn tmux_copy_list() {
 #[test]
 fn tmux_resume_reassert() {
     run_scenario("62-resume-reassert.sh");
+}
+
+/// docs/design/program-resume.md — OSC 7577 reported once the session is on disk, withdrawn on the user's
+/// quit and not on a hang-up, and the reported command bringing the session back after SIGHUP and SIGKILL.
+#[test]
+fn tmux_program_resume() {
+    run_scenario("63-program-resume.sh");
 }
 
 /// M2 (tui-plan §7) — a measurement, not a check: the bytes the tmux iota runs in sends to its own

@@ -841,12 +841,22 @@ pub async fn run(params: RunParams) -> Result<(), ReplError> {
         repl.issue_allow_rows();
         // A typed `/exit` is an idle Ctrl+D spelled out: it ends the input right here, down the same break.
         let next = next_input(&mut repl, &root_cancel).await;
-        let Some((input, released)) = next.filter(|(input, _)| !is_exit(input)) else {
+        let (input, released) = match next {
+            Ok((input, released)) if !is_exit(&input) => (input, released),
             // ErrInterrupted (idle Ctrl+C / Ctrl+D), ErrClosed, shutdown, or `/exit`. A landed name is
             // already written; an unfinished title pass is given up — the placeholder stands
             // rather than the exit waiting on a model that may never answer.
-            repl.session.abort_title();
-            break Ok(());
+            ended => {
+                repl.session.abort_title();
+                // The user's own ending — an idle Ctrl+C or Ctrl+D, `/exit` — withdraws the resume report
+                // (docs/design/program-resume.md); a closed facade (the terminal hung up) or a signal's
+                // wind-down (SIGHUP, SIGTERM) leaves it for the terminal that restarts.
+                if matches!(ended, Ok(_) | Err(UiError::Interrupted)) && !root_cancel.is_cancelled()
+                {
+                    repl.handles.pres.quit();
+                }
+                break Ok(());
+            }
         };
         // A host notice (a finished background job) answers the same `read_input` a typed line does — that
         // is what wakes an idle loop — but it is not something the user said: it skips the echo, and the
@@ -1312,11 +1322,6 @@ pub async fn run(params: RunParams) -> Result<(), ReplError> {
     if let Some(served) = &repl.handles.inbound {
         served.close().await;
     }
-    // The user's quit — an idle Ctrl+D or Ctrl+C, `/exit` — withdraws the resume report; a signal's
-    // wind-down (SIGHUP, SIGTERM: the terminal going away) or an error leaves it for the terminal.
-    if outcome.is_ok() && !root_cancel.is_cancelled() {
-        repl.handles.pres.quit();
-    }
     // Go's `defer pres.Close()`: the hosts are cleared before the facade goes down.
     repl.handles.pres.close().await;
     outcome
@@ -1728,7 +1733,8 @@ fn is_exit(input: &Input) -> bool {
 }
 
 /// The next input for the loop, and whether the notice gate let it out (`true`: a held notice, the probe of a
-/// rate-limit hold — DIVERGENCES X-84). `None` when the session ends (idle Ctrl+C / Ctrl+D, close).
+/// rate-limit hold — DIVERGENCES X-84). The facade's error when the session ends (`Interrupted`: an idle
+/// Ctrl+C / Ctrl+D; `Closed`; `Cancelled` with the run's root token cancelled).
 ///
 /// The prompt is always read, even past the gate's deadline: anything already submitted or queued is served
 /// by the read before the revoke behind it (the mailbox is FIFO), so a due probe never overtakes the user.
@@ -1736,7 +1742,7 @@ fn is_exit(input: &Input) -> bool {
 /// facade's acknowledged revoke hands back any input that won that race, and only a read revoked with
 /// nothing delivered (`UiError::Cancelled`) — the session still live — admits the probe. An idle Ctrl+C or a
 /// closed facade answers with its own error and ends the session as before, whatever the timer did.
-async fn next_input(repl: &mut Repl, root: &CancellationToken) -> Option<(Input, bool)> {
+async fn next_input(repl: &mut Repl, root: &CancellationToken) -> Result<(Input, bool), UiError> {
     let ui = Arc::clone(&repl.handles.ui);
     loop {
         let deadline = repl.notices.deadline();
@@ -1753,7 +1759,7 @@ async fn next_input(repl: &mut Repl, root: &CancellationToken) -> Option<(Input,
             t.abort();
         }
         match got {
-            Ok(input) => return Some((input, false)),
+            Ok(input) => return Ok((input, false)),
             Err(UiError::Cancelled) if !root.is_cancelled() && !ui.done().is_cancelled() => {
                 if deadline.is_none_or(|at| at > tokio::time::Instant::now()) {
                     continue;
@@ -1764,9 +1770,9 @@ async fn next_input(repl: &mut Repl, root: &CancellationToken) -> Option<(Input,
                 let Some(newest) = held.pop() else { continue };
                 repl.handles.tr.notice(&noticegate::probe_line(n));
                 repl.notices.put_back(held);
-                return Some((newest, true));
+                return Ok((newest, true));
             }
-            Err(_) => return None,
+            Err(e) => return Err(e),
         }
     }
 }
