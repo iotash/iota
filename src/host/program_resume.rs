@@ -257,6 +257,14 @@ mod tests {
     /// The spec's own examples (its Examples section), token `dummy-token-replace-me`.
     const SPEC_TOKEN: &str = "dummy-token-replace-me";
 
+    /// A directory named `rest` that is absolute on THIS host, under the temp directory: a cwd goes out only
+    /// when `Path::is_absolute` says so, and on Windows `/w` is not absolute (no drive).
+    fn abs(rest: &str) -> String {
+        let dir = std::env::temp_dir().join(rest);
+        assert!(dir.is_absolute(), "{dir:?}");
+        dir.to_str().unwrap().to_owned()
+    }
+
     /// The body of a framed report (between `ESC ] 7577 ;` and `ESC \`).
     fn body(seq: &str) -> &str {
         seq.strip_prefix("\x1b]7577;")
@@ -358,7 +366,8 @@ mod tests {
         );
     }
 
-    /// The spec's two reports (Neovim's argv, lazygit's cwd), byte for byte.
+    /// The spec's two reports (Neovim's argv, lazygit's cwd), byte for byte. lazygit's cwd is a POSIX path,
+    /// absolute on unix alone, so its whole body is compared there; what precedes the cwd, everywhere.
     #[test]
     fn reports_match_the_specs_vectors() {
         let nvim = report(
@@ -387,11 +396,18 @@ mod tests {
             Some("/home/user/src/project"),
         )
         .unwrap();
-        assert_eq!(
-            body(&lazygit),
-            "pid=74877:time=1795543200:argv=bGF6eWdpdA==:cwd=L2hvbWUvdXNlci9zcmMvcHJvamVjdA==:mac=\
-             35cb909805c380336efd3689a125acc774a9dec8422a1d21492ebec06ca758e1"
+        assert!(
+            body(&lazygit).starts_with("pid=74877:time=1795543200:argv=bGF6eWdpdA==:"),
+            "{lazygit:?}"
         );
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                body(&lazygit),
+                "pid=74877:time=1795543200:argv=bGF6eWdpdA==:cwd=L2hvbWUvdXNlci9zcmMvcHJvamVjdA==:mac=\
+                 35cb909805c380336efd3689a125acc774a9dec8422a1d21492ebec06ca758e1"
+            );
+        }
     }
 
     /// Spaces, UTF-8 and a comma inside an argument survive the encoding, element for element; the
@@ -400,13 +416,14 @@ mod tests {
     #[test]
     fn arguments_and_the_cwd_round_trip_and_bad_ones_are_refused() {
         let argv = ["iota", "a b", "日本語 ü", "x,y", ""];
-        let seq = report("t", 1, 1, &argv, Some("/home/me/my project/ü")).unwrap();
+        let dir = abs("my project/ü");
+        let seq = report("t", 1, 1, &argv, Some(&dir)).unwrap();
         grammatical(&seq).unwrap();
         let (got, cwd) = decoded(&seq);
         assert_eq!(got, argv);
-        assert_eq!(cwd.as_deref(), Some("/home/me/my project/ü"));
+        assert_eq!(cwd, Some(dir));
 
-        for cwd in ["relative/dir", "/a\nb", ""] {
+        for cwd in ["relative/dir", &abs("a\nb"), ""] {
             let seq = report("t", 1, 1, &["iota"], Some(cwd)).unwrap();
             assert_eq!(decoded(&seq).1, None, "{cwd:?}");
         }
@@ -438,11 +455,20 @@ mod tests {
             "a;b:c",
             "=",
         ];
-        let cwds = [None, Some("/"), Some("/tmp/a b"), Some("/ü/x:y;z")];
+        // The host's root: `/`, or a drive's (`C:\`).
+        let temp = std::env::temp_dir();
+        let root = temp.ancestors().last().unwrap().to_str().unwrap();
+        let cwds = [
+            None,
+            Some(root.to_owned()),
+            Some(abs("a b")),
+            Some(abs("ü/x:y;z")),
+        ];
         for n in 1..=args.len() {
-            for cwd in cwds {
-                let seq = report("tok", 42, 1_795_543_200, &args[..n], cwd).unwrap();
+            for cwd in &cwds {
+                let seq = report("tok", 42, 1_795_543_200, &args[..n], cwd.as_deref()).unwrap();
                 grammatical(&seq).unwrap_or_else(|e| panic!("{seq:?}: {e}"));
+                assert_eq!(decoded(&seq).1, *cwd, "the cwd was left out");
             }
         }
         grammatical(&withdrawal("tok", 42, 1_795_543_200)).unwrap();
@@ -497,9 +523,10 @@ mod tests {
 
         r.withdraw();
         assert!(written().is_empty(), "a withdrawal with nothing reported");
-        r.resumable("aaaa", Some(Path::new("/w")));
-        r.resumable("aaaa", Some(Path::new("/w")));
-        r.resumable("bbbb", Some(Path::new("/w")));
+        let dir = abs("w");
+        r.resumable("aaaa", Some(Path::new(&dir)));
+        r.resumable("aaaa", Some(Path::new(&dir)));
+        r.resumable("bbbb", Some(Path::new(&dir)));
         r.withdraw();
         r.withdraw();
         let w = written();
@@ -513,7 +540,7 @@ mod tests {
             decoded(&w[0]),
             (
                 vec![PROGRAM.to_owned(), "resume".into(), "aaaa".into()],
-                Some("/w".into())
+                Some(dir)
             )
         );
         assert_eq!(decoded(&w[1]).0[2], "bbbb");
@@ -532,7 +559,8 @@ mod tests {
             .unwrap()
             .write_through(Arc::clone(&ui) as Arc<dyn Ui>);
         let r = h.as_resume_reporter().unwrap();
-        r.resumable("aaaa", Some(Path::new("/w d")));
+        let dir = abs("w d");
+        r.resumable("aaaa", Some(Path::new(&dir)));
         let first = match ui.events().pop() {
             Some(UiEvent::InBand(s)) => s,
             other => panic!("{other:?}"),
@@ -540,6 +568,7 @@ mod tests {
         let again = rewrite().expect("the last report again");
         grammatical(&again).unwrap();
         assert_eq!(decoded(&again), decoded(&first));
+        assert_eq!(decoded(&again).1, Some(dir));
         assert!(again.starts_with("\x1b]7577;pid=7:time="), "{again:?}");
         assert!(!again.contains(SPEC_TOKEN));
         r.withdraw();

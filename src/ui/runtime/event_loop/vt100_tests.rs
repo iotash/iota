@@ -3377,12 +3377,14 @@ fn an_in_band_report_goes_out_once_between_frames_and_changes_nothing() {
     let lh = idle_loop();
     let shown = |p: &vt100::Parser| (p.screen().contents(), p.screen().cursor_position());
     let before = shown(&parse(&lh.buf));
+    // Absolute on every host, so the report carries its `cwd` on Windows too (`/w` is not absolute there).
+    let cwd = std::env::temp_dir();
     let seq = crate::host::program_resume::report(
         "tok",
         7,
         1_795_543_200,
         &["iota", "resume", "0123456789ab"],
-        Some("/w"),
+        cwd.to_str(),
     )
     .unwrap();
     lh.tx.send(UiMsg::InBand(seq.clone())).unwrap();
