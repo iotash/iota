@@ -6,7 +6,8 @@
 # the REPL level (`tests/repl/rate_limit.rs`, under a paused clock); what is left is what it LOOKS like:
 #
 #   A  ESC holds the queue — a job's notice queued behind a streaming turn is put aside when ESC stops
-#      it (one dim `⏸ … held` line), opens no turn of its own, and goes with the next typed message;
+#      it (one dim `⏸ … held` line), opens no turn of its own, and goes with the next typed message — on
+#      screen as the job's own line above the `▌` block (`◇ job b1 · exit 0 after …`, DIVERGENCES X-124);
 #   B  a rate limit holds the rest — a job's notice refused with 429 climbs the 3-rung ladder on the status
 #      row and paints ONE `✗ Rate limited (429)` block with the next try in its hint; the next job's
 #      notice, finishing during the ladder, is put aside with a `held until` line and no second block.
@@ -47,8 +48,8 @@ start_job() {
 # whenever the job took 1–9 s (`after 2s`, macOS CI) rather than `<1s`.
 joined_count() { _history -J | tr -d '\n' | grep -oF -- "$1" | wc -l | tr -d ' '; }
 
-# headline_count <n> — the dim headline rows of job b<n>'s notice (the row STARTS with the bracket).
-headline_count() { capall | grep -c "^\[background job b$1 finished: exit 0 after" | tr -d ' '; }
+# job_line_count <n> — job b<n>'s own settled line (`◇ job b<n> · exit 0 after …`).
+job_line_count() { capall | grep -c "^◇ job b$1 · exit 0 after" | tr -d ' '; }
 
 # A job that ends when the scenario touches b<n>.go, printing `fail:429:99` (the mock's directive).
 refused_job() { printf "%s" "until [ -e b$1.go ]; do sleep 0.1; done; printf 'fa%s:429:99' il; echo"; }
@@ -73,13 +74,15 @@ check "the notice is put aside once" "$(count_all '⏸ [background job b1 finish
 check "…saying it waits for the user" "$(joined_count 'held; it goes with your next message')" 1
 sleep 2
 check "the held notice opened no turn" "$(count_all 'echo: [background job b1')" 0
-check "…and printed no headline row of its own" "$(headline_count 1)" 0
+check "…and printed no line of its own" "$(job_line_count 1)" 0
 
 type_ 'go'
 key Enter
 wait_all 'echo: go' || miss "the typed message never reached the model"
 settle || miss "frame never settled after the typed message"
-check "the held notice went with the message: its headline, once" "$(headline_count 1)" 1
+check "the held notice went with the message: the job's line, once" "$(job_line_count 1)" 1
+check "…above the message's block" "$([ "$(capall | grep -n '^◇ job b1 ·' | tail -1 | cut -d: -f1)" -lt "$(capall | grep -nF '▌ go' | tail -1 | cut -d: -f1)" ] && echo 1 || echo 0)" 1
+check "…not the bracket headline" "$(capall | grep -c '^\[background job' | tr -d ' ')" 0
 check_once "the message was answered once" 'echo: go'
 check "the notice was not answered on its own" "$(count_all 'echo: [background job b1')" 0
 check_frame_intact "after the held notice went" 120
