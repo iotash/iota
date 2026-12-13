@@ -171,7 +171,7 @@ match got {
 | 探测又 429 | host 状态保持 `Error`，**不再** `notify(Failed)` | **不**再打红块；一行灰字 `⏸ Still rate limited (429) — 2 notice(s) held; next try 18:12`。供应商原话在第一块红块里，已经在屏幕上 |
 | 探测成功 | — | 那个 turn 的正常输出；hold 清除不额外打字 |
 | 中断 → `Interrupted` | — | 今天的 `Interrupted.`；之后每条被收起的通知一行灰字 `⏸ [background job …] — held; it goes with your next message` |
-| 键入放行 | — | 被带上的通知按 `tr.boundary_notice` 回显 headline，然后 `▌` 用户块（与 `Steerer::drain` 的顺序一致） |
+| 键入放行 | — | 被带上的通知按 `tr.boundary_notice` 回显 headline，然后 `▌` 用户块（与 `Steerer::drain` 的顺序一致）。**2026-12-13 起**：被带上的通知是同一个活动组的事件（`Transcript::job_end`），重复的 headline 合成一行（`◇ 2 jobs finished`）落在 `▌` 之上（DIVERGENCES X-124） |
 
 状态行（`StatusData`，`src/ui/facade.rs:45-62`）不加段：§8 Q3。
 
@@ -213,7 +213,7 @@ match got {
 | 16 | ESC 时有键入的排队消息 | — | `Interrupted` | — | 折回输入框（今天的行为），不自动发 |
 | 17 | 非 429 的失败（5xx 爬完、400……） | 不变 | `None` | 带上的随回滚丢掉（今天对失败 turn 的处理；§8 Q2） | 今天的红块 |
 | 18 | bot 的 flush notice | 不变 | 不读也不改 gate | 从不收起 | 今天的 |
-| 19 | 一个跑着的键入 turn 中途任务结束 | — | — | 不经 gate：`Steerer::drain` 照旧在轮次边界带进去 | 今天的 `boundary_notice` |
+| 19 | 一个跑着的键入 turn 中途任务结束 | — | — | 不经 gate：`Steerer::drain` 照旧在轮次边界带进去 | 今天的 `boundary_notice`（2026-12-13 起是运行中活动组的事件 `job_end`，X-124） |
 
 ## 5. 不变式与边角
 
@@ -334,7 +334,7 @@ transcript 里每条收起都有一行、错误块的 hint 写了时刻，信息
 3. **`step` 的含义**：存的是「下一次被拒且无 `retry-after` 时要等多久」。首次被拒 `next = now + 60 s`、`step = 120 s`；`/model` 切换设 `next = now`、`step = 60 s`。对外的节奏与 §3.2 完全相同（1 → 2 → 4 … → 30 min；换模型后从 1 min 重来）。
 4. **§3.2 第 2 步写错了**：「`hold` 先设为 `None`」与第 4 步矛盾——第 4 步要用之前的 hold 判断「键入引发的 429 不把 `next` 往前挪」。实现里开 turn 时**不动** hold，只在 turn 结束时按结果转移；turn 跑着时没有人读 gate（`Steerer` 不经它），所以没有中间态问题。
 5. **hint 措辞**：`Background-job notices wait until HH:MM, then iota tries again; send a message to try now, or /model to switch`（本文是 `… will wait; iota tries again at 17:42. Send …`）。改成与其他 hint 同样的一句话、无句号的写法。
-6. **探测的输入**：照 §3.2 第 3 步，最新的那条作为 turn 的输入、其余按序在前；回显用 `tr.notice`（空闲时没有正在跑的活动组，与 `boundary_notice` 渲染相同）。
+6. **探测的输入**：照 §3.2 第 3 步，最新的那条作为 turn 的输入、其余按序在前；回显用 `tr.notice`（空闲时没有正在跑的活动组，与 `boundary_notice` 渲染相同）。2026-12-13 起回显改为 `tr.job_end`：这一批是同一个活动组的事件，落定为一行（X-124）。
 7. **回滚点**：消息路径记下 `turn_base`（推入带上的通知之前的历史长度）；失败回滚截到它，`interrupt_turn` 多一个 `base` 参数，整段丢弃时截到它。本文只说了「失败时放回」，没说历史要截到哪。
 8. **`ensure_model` 失败**（还没选模型就发消息、又取消选择）时，带上的通知放回 gate。本文没覆盖这条路径。
 9. **host 计数**：被 gate 放出来的通知不再调 `notice_taken`——它被收起时已经 `notice_held` 过一次，再减会吃掉另一条通知的计数。

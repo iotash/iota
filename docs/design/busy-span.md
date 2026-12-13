@@ -478,7 +478,7 @@ Bun 字节码，读不出逻辑，只能拿到字符串常量。
 | 现在在干什么 | 阶段：Waiting / Responding / Thinking / Running tools / Compacting | 具体对象：`[shell cargo test]`、`Thinking`、`Working…`、`Compacting context…` |
 | 用了多久 | 整轮总时长 | 这个 group（或这次压缩）的时长；等用户时冻结（`group.rs:490-499`） |
 | 能不能打断 | `(ESC to cancel)` | 去掉（见下） |
-| 后台 | jobs 段（轮内外都在） | 只在 yield 的那一刻出现一行回执（`⎿ still running after 2s → background job b1`） |
+| 后台 | jobs 段（轮内外都在） | yield 的那一刻一行回执（`⎿ still running after 2s → background job b1`）；作业结束是当时那个组的一个事件，像工具返回一样滚过 widget（`✓ job b1 · exit 0 after 42s · make test`，detail `1 job`），落定汇总计数（`· job b1 finished`）；组里别无他事时独占一行（2026-12-13，DIVERGENCES X-124） |
 
 - **工具名只出现在 widget 里，阶段只出现在状态行里。** 唯一会「说同一件事」的是 Thinking：widget 的标签是 `Thinking`（`group.rs:437-451`），状态行也是 Thinking。这时 widget 还多一个 token 计数，状态行多一个整轮计时，两者不完全重复，可以接受。这是**判断**。
 - **ESC 提示收归状态行一处。** 现在等模型时两处都有（`frame.rs:159` 与 `:297`），整轮 busy 上线后两处会一直同时出现。多数家只有一处，Codex 还特意把它放在一个「fixed visual location」（§1.2 ⑤）。代价是：widget 的 ESC 取消的是当前调用（最内层作用域，§2.5），状态行的提示不再精确地说明 ESC 会取消什么。所以这也列为拍板项（§3.7 第 6 点）。

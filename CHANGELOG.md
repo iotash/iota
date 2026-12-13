@@ -3,6 +3,31 @@
 All notable changes to iota are recorded here. The same notes, rendered, are at
 <https://iota.sh/changelog>.
 
+## Unreleased
+
+### Changed
+
+- **A background job that finishes no longer cuts the agent's activity
+  in three.** When a job ended while the agent was working, the running
+  activity was closed early into a summary, the job's notice printed on
+  its own dim line, and the rest of the turn started a new group. Now
+  the job's end scrolls through the activity like a tool's result
+  (`✓ job b1 · exit 0 after 42s · make test`) and the summary counts
+  it: `◇ ran 3 tools in 5s · job b1 finished`, or `· 3 jobs finished`.
+  A job that ends while iota is idle gets one line of its own,
+  `◇ job b3 · exit 0 after 10m 20s · cargo build`, with the agent's
+  answer under it. Notices held back by a rate limit or an interrupt
+  come back as one line ahead of your next message. A resumed session
+  shows them the same way. What the agent is told is unchanged.
+- **A failed background job is red.** A job that exits non-zero or
+  times out turns its line red and gets a row of its own under the
+  summary (`✗ job b2 · exit 1 after 42s · make test`), the way a failed
+  tool call does. It used to print dim, like a success. A job you
+  killed stays dim.
+- **The summary of the activity that started a job no longer says it is
+  running.** It said `· job b3 running` long after the job had ended;
+  it now says `· job b3 started` (`· 3 jobs started`).
+
 ## 0.16.0 - 2026-12-10
 
 ### Added

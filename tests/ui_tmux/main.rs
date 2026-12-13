@@ -93,6 +93,7 @@
 //! | `61-copy-list.sh` | copy-joins round 3 | — (the `lists` reply at 60 columns, a loose bullet list with a wrapped item and a nested one: a drag over all its items copies `- ` lines, one `\n` between items, the spacer rows nothing, the wrapped item one line, the nested item two spaces in, no tab) |
 //! | `62-resume-reassert.sh` | tui-resume-reassert | — (iota under the pane's shell stopped from outside — `kill -STOP`, nothing handed back — and continued: `fg` repaints the alternate screen whole over the shell's line, the draft kept, bracketed paste on, keys reaching the composer without an Enter; `bg` writes nothing, the next read stops it (`SIGTTIN`), and `fg` takes the terminal back the same way) |
 //! | `63-program-resume.sh` | program-resume | — (`OSC7577_TOKEN` in the pane's shell, the bytes off `pipe-pane`: no report before the first saved turn, then one, decoding to `iota resume <the banner's id>` in the pane's directory, iota's pid, the mac verified; Ctrl+D writes `clear=1`, the token never written; a second chat's report, then `kill-server` (SIGHUP) writes no withdrawal; the reported argv run as a terminal would — bare `iota` on PATH, the reported directory — brings the session back with its question, and again after that run is SIGKILLed) |
+//! | `64-job-events.sh` | TUI-VERIFY §8.10, X-124 | — (a background job's end as an event of the activity group: mid-turn, its `✓ job b1 · …` row in the running widget with the detail `1 tool · 1 job` and the group's one summary `◇ ran 1 tool in 2s · job b1 finished`; idle, the job's own dim line above the reply; failed, the red `✗ job b3 · exit 3 after …` row alone; killed from the Kill tab, the dim `◇ job b4 · killed · …`; never the bracket headline) |
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -560,7 +561,7 @@ fn tmux_iota_outside_the_sandbox() {
 /// seconds here, through `IOTA_SHELL_YIELD`) lets go: the classic block's `⎿ still running after 2s →
 /// background job b1` receipt, the model's reply carrying the text it was told, `/j` completing to `/jobs`
 /// and the Jobs list's row and page, the row's clock walking while the list is open and the Kill tab ending a
-/// second job (its `finished: killed` notice, the list reopened one row shorter), the status row's `job b1
+/// second job (its `◇ job b2 · killed` line, the list reopened one row shorter), the status row's `job b1
 /// <command> Ns` segment with its seconds walking — and after the notice, no row, no segment, `/j` completing
 /// to nothing.
 #[test]
@@ -841,6 +842,14 @@ fn tmux_resume_reassert() {
 #[test]
 fn tmux_program_resume() {
     run_scenario("63-program-resume.sh");
+}
+
+/// TUI-VERIFY §8.10 (DIVERGENCES X-124) — a background job's end is an event of the running activity
+/// group: a row through the widget and a count in its summary mid-turn, the job's own line when it wakes
+/// the loop, red with its `✗` row when it failed, dim when the user killed it.
+#[test]
+fn tmux_job_events() {
+    run_scenario("64-job-events.sh");
 }
 
 /// M2 (tui-plan §7) — a measurement, not a check: the bytes the tmux iota runs in sends to its own

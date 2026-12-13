@@ -19,8 +19,8 @@
 #                         returns to the list, Esc closes it; with a second job started (`run:`, a
 #                         `background: true` call) the list is LIVE — its clock walks between two
 #                         captures a second apart — and the Kill tab (Tab, ↓, Space, Enter) kills the
-#                         checked job: the surface closes, the notice `finished: killed` lands and runs
-#                         a turn, and the list reopened has one row fewer; after the first job's notice
+#                         checked job: the surface closes, the job's dim line `◇ job b2 · killed · …`
+#                         lands and runs a turn, and the list reopened has one row fewer; after the first job's notice
 #                         the row is gone and `/j` completes to nothing;
 #   8.8 the status row  — while the job runs the row ends in `job b1 <command> Ns`, and the seconds walk
 #                         between two captures; after the notice the segment is gone;
@@ -186,10 +186,10 @@ _poll_until 30 _kill_row_checked || miss "Space did not check b2: $(cap | grep -
 check "only b2 is checked" "$(cap | grep -cF '[x] ')" 1
 key Enter
 wait_gone '2 jobs running' || miss "Enter on the Kill tab did not close the surface"
-wait_all "[background job b2 finished: killed] $CMD2" || miss "the killed job's notice never arrived"
+wait_all "◇ job b2 · killed · $CMD2" || miss "the killed job's line never landed"
 wait_all 'echo: [background job b2 finished: killed' || miss "the killed notice never became a turn"
 settle || miss "frame never settled after the kill"
-check "the killed notice landed once" "$(capall | grep -c '^\[background job b2 finished: killed\]' | tr -d ' ')" 1
+check "the killed job's line landed once" "$(count_all "◇ job b2 · killed · $CMD2")" 1
 check "the first job is untouched" "$(count_all '[background job b1 finished')" 0
 check "the status row is back to one job" "$(bottom_zone | grep -cF 'job b1')" 1
 type_ '/jobs'
@@ -206,10 +206,10 @@ check "the killed job's notice turn ended with b1 still running: still busy (OSC
 check_raw "…and never cleared on the way (no OSC 9;4;0)" ']9;4;0' no
 
 # ------------------------------------------------------------------ the notice, and the two go away
-wait_all '[background job b1 finished: exit 0 after' || miss "the job's notice never arrived"
+wait_all '◇ job b1 · exit 0 after' || miss "the job's line never landed"
 wait_all 'echo: [background job b1 finished' || miss "the notice never became a turn"
 settle || miss "frame never settled after the notice"
-check "the notice landed once" "$(capall | grep -c '^\[background job b1 finished: exit 0 after' | tr -d ' ')" 1
+check "the job's line landed once" "$(capall | grep -cE "^◇ job b1 · exit 0 after [0-9m ]+s · $CMD\$" | tr -d ' ')" 1
 check "the job's output reached the model, not the scrollback" "$(capall | grep -c '^l4yield$' | tr -d ' ')" 1
 check "the status row's segment is gone" "$(bottom_zone | grep -cF 'job b1')" 0
 _poll_until 60 progress_is_idle || miss "the last job's notice turn never cleared the progress indicator: $(last_progress)"

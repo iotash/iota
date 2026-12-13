@@ -371,19 +371,22 @@ Set up once: an agent with `tools: {shell: {sandbox: off}}` and `allow: [shell]`
 to run something slow in the background (`sleep 20; echo done`).
 
 - [x] 自动化：scenario 19 **8.1 Idle wake-up.** With the job running, sit at the prompt and type NOTHING. When the
-      job ends, one dim line must appear —
-      `[background job b1 finished: exit 0 after 20s] sleep 20; echo done` — followed
-      immediately by a normal turn (the model answers it). No `▌` block, no bell of its own.
+      job ends, one dim line must appear, the job's own —
+      `◇ job b1 · exit 0 after 20s · sleep 20; echo done` — followed immediately by a normal
+      turn (the model answers it). No `▌` block, no bracket headline, no bell of its own.
+      (Since 2026-12-13, DIVERGENCES X-124; until then the line was the model's bracket
+      headline.)
 - [x] 自动化：scenario 19 **8.2 The draft survives.** Repeat 8.1 but leave a half-typed line in the composer while
       the job finishes. The notice must land, the turn must run, and the draft must still be
       there, cursor where you left it, when the turn ends.
 - [x] 自动化：scenario 19 **8.3 Mid-turn arrival.** Start a job, then start a long turn (a streamed answer or a
-      tool loop). The notice must appear at a ROUND boundary — after the running activity group
-      settles, never inside a call's rows — as the same dim line, and the model must react to it
-      in the same turn. *(The scenario found the headline landing ABOVE the running call's
-      rows — the drain printed it without settling the group, unlike a steer message. Fixed
-      2026-09-16 (`Transcript::boundary_notice`), unit-pinned in
-      `repl::render::transcript::tests`, and the order is asserted here.)*
+      tool loop). The notice must land at a ROUND boundary as an event of the running activity
+      group — a `✓ job b1 · exit 0 after …` row scrolling through its widget, like a call's
+      return — and the group must NOT be cut: its one summary, above the model's reply, counts
+      the job (`◇ ran 1 tool in 3s · job b1 finished`), and the model must react to it in the
+      same turn. *(From 2026-09-16 to 2026-12-13 the headline was a line of its own and the
+      group settled before it (`Transcript::boundary_notice`, still what a message from another
+      process does), cutting one run of activity in three; X-124.)*
 - [x] 自动化：scenario 19 **8.4 Queued while typing ahead.** Start a job, then type two messages ahead without
       waiting. When the job ends its headline must appear as a `»` queue row among them, and
       pressing ↑ must recall YOUR newest line, stepping over it.
@@ -405,8 +408,8 @@ and do not tell it to background it.
       job b1` — and the output the command had printed by then under it, dim. The model's reply
       follows at once (it was told `Still running after 20s as background job b1 (pid …)`), so
       the turn never waited for the command. A group of several calls says `◇ ran 3 tools in
-      20s · job b1 running` instead, and that line never changes: the notice lands later
-      (8.1–8.3). *(Pinned: the receipt row once under the header, the reply's first line, no
+      20s · job b1 started` instead, and that line never changes — tense-less, so it is still
+      true after the job ends; the end lands later (8.1–8.3). *(Pinned: the receipt row once under the header, the reply's first line, no
       notice yet.)*
 - [x] 自动化：scenario 25 **8.7 `/jobs`.** While the job runs, `/j` completes to `jobs` in the completion list
       and `/jobs` opens two tabs, `Jobs` and `Kill`. `Jobs` is a single-select list — `1 job running`
@@ -421,14 +424,14 @@ and do not tell it to background it.
       `finished: exit 0 after 1m 12s` (or `finished: killed`, `finished: timed out after …`) and the
       rest stays. ESC on the page returns to the tabs, re-read; ESC on the tabs closes them. `Kill`
       (Tab) is the same rows with a checkbox each: Space checks, Enter kills the checked and closes the
-      surface, and each killed job's notice `[background job b2 finished: killed] …` is the whole
-      report — nothing else is printed. No key on the page kills (letters on the list are the
+      surface, and each killed job's dim line `◇ job b2 · killed · …` is the whole report —
+      nothing else is printed. No key on the page kills (letters on the list are the
       filter). Once the last notice has landed the command is gone: `/j` completes to nothing and
       `/jobs` typed anyway goes to the model as text (the one-table law,
       `tests/repl/{commands,jobs}.rs`). *(Pinned: the row without a path; the page's `command:`,
       `running:`, `pid:` and `output:` rows and its empty tail; ESC back to the list; ESC closing it;
       with a second job, the row's clock differing between two captures 1.2 s apart, the Kill tab's
-      checkboxes, Space checking one row, Enter closing the surface, the `killed` notice landing once
+      checkboxes, Space checking one row, Enter closing the surface, the `killed` line landing once
       and running a turn, the list reopened with one row fewer. The cursor following the job and the
       page's `finished:` line are pinned in `ui::surface::tests` and `repl::commands::jobs::tests`.)*
 - [x] 自动化：scenario 25 **8.8 The status row's job segment.** While the job runs the status row ends in
@@ -450,6 +453,24 @@ and do not tell it to background it.
       (DIVERGENCES X-47). *(Pinned off `pipe-pane`: the last state 3 after the yield and after the
       kill, no `;4;0` until then, 0 after the last notice turn. The herdr side over a mock socket
       in `tests/host/herdr.rs` and `tests/repl/host.rs`.)*
+
+Since 2026-12-13 a job's end is an event of the activity group that is running when its notice
+arrives (DIVERGENCES X-124); scenario 64 reads its four states off the terminal.
+
+- [x] 自动化：scenario 64 **8.10 A job's end in the group.** Mid-turn: while the group's widget is
+      up, the end scrolls through it as `✓ job b1 · exit 0 after …` with the detail
+      `1 tool · 1 job`, and the group settles into ONE summary, `◇ ran 1 tool in 2s · job b1
+      finished`, the call folded into it. Idle: the job's own dim line, `◇ job b2 · exit 0 after
+      1s · sleep 1; echo idle`, above the reply. Failed: one red row and nothing else,
+      `✗ job b3 · exit 3 after 1s · sleep 1; exit 3` — a timeout reads `timed out after …` the
+      same way. Killed from the Kill tab: dim, `◇ job b4 · killed · …`. Several ends in one group
+      are counted — `· 3 jobs finished · 1 killed`, red `· 2 jobs failed`, a red `✗` row per
+      failure — and the notices the gate held come back ahead of the next message as one line
+      (`◇ 2 jobs finished`). No state prints the bracket headline; that text is the model's.
+      *(Pinned: the widget row and its detail read while the round's request is refused once
+      (`fail:503:3` in the job's output), the summary, the call folded away, the idle line above
+      the reply, the failed row red (`red_rows_with`) and alone, the killed line dim. The counts and
+      the gate's merge are pinned in `repl::render::transcript::tests` and `tests/repl/rate_limit.rs`.)*
 
 ## 8b. The `/model` combo box
 
@@ -737,7 +758,7 @@ There is no second binary to run it against: the `tui-portable` fallback was rem
 `ui::runtime::screen`, part of `cargo test --workspace`) carries the sync-rule and resize byte
 proofs and the wide-rune pin from §2.
 
-That covers, under tmux only: §2 (20, 02, 39), §4 (38, 42), §4b (37, 41, 44, 62), §5.1/5.2 (17), §6 (10, 21), §7.1/7.2 (14, 18), §8 (19), §8b except 8b.10 (15),
+That covers, under tmux only: §2 (20, 02, 39), §4 (38, 42), §4b (37, 41, 44, 62), §5.1/5.2 (17), §6 (10, 21), §7.1/7.2 (14, 18), §8 (19, 25, 64), §8b except 8b.10 (15),
 §8c except 8c.3/8c.6 (16), the app's half of §1.3/1.4 and 8b.9 (10, 04, 15), and the
 retryable error path — `retrying (attempt n/10)` on the status row, one recovery notice, a
 message queued during the backoff landing once, Ctrl+C during a backoff leaving no red block
