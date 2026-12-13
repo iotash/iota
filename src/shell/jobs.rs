@@ -667,6 +667,64 @@ pub fn notice_headline(done: &JobDone) -> String {
     )
 }
 
+/// How a job ended, as the transcript tells it apart: a clean exit, a failure (a non-zero exit or a
+/// timeout) or the user's kill.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobOutcome {
+    /// `exit 0`.
+    Ok,
+    /// A non-zero exit, or its `timeout` expired.
+    Failed,
+    /// Killed — by the user, or a child that ended without a status of its own.
+    Killed,
+}
+
+/// A job's end, read back from its [`notice_headline`] by [`headline_parts`]: what the transcript draws,
+/// live and on replay (the log holds only the text, so the text is what both read).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobEnd {
+    /// The run-local job name (`b3`).
+    pub id: String,
+    /// The [`job_status`] verdict (`exit 1 after 42s`).
+    pub status: String,
+    /// The command's header label, as the headline carries it.
+    pub command: String,
+    /// What the verdict means.
+    pub outcome: JobOutcome,
+}
+
+/// The inverse of [`notice_headline`]: the parts of `[background job b1 finished: exit 0 after 42s] make
+/// test`, or `None` for a text that is not a job's headline. Only the first line is read, so a notice's
+/// whole text parses too. The verdict never holds `]`, so the first `] ` ends it — a command may hold one.
+pub fn headline_parts(text: &str) -> Option<JobEnd> {
+    let head = text.lines().next()?;
+    let rest = head.strip_prefix("[background job ")?;
+    let (id, rest) = rest.split_once(" finished: ")?;
+    let (status, command) = rest
+        .split_once("] ")
+        .or_else(|| rest.strip_suffix(']').map(|s| (s, "")))?;
+    if id.is_empty() || id.contains(' ') {
+        return None;
+    }
+    let outcome = if status == "killed" {
+        JobOutcome::Killed
+    } else if status.starts_with("timed out after ") {
+        JobOutcome::Failed
+    } else {
+        let (code, _) = status.strip_prefix("exit ")?.split_once(" after ")?;
+        match code.parse::<i32>().ok()? {
+            0 => JobOutcome::Ok,
+            _ => JobOutcome::Failed,
+        }
+    };
+    Some(JobEnd {
+        id: id.to_owned(),
+        status: status.to_owned(),
+        command: command.to_owned(),
+        outcome,
+    })
+}
+
 /// The full notice: the headline, then the job's output under the SAME caps a foreground call gets — the
 /// byte cap by [`exec::read_capped`] (two seeks, never a stream) and the line cap by
 /// [`exec::truncate_output`]. The file itself stays uncapped on disk, so `tail` still shows everything.
@@ -683,7 +741,7 @@ pub fn notice_text(done: &JobDone) -> String {
 mod tests {
     use std::time::Duration;
 
-    use super::{JobDone, job_status, notice_headline, notice_text};
+    use super::{JobDone, JobOutcome, headline_parts, job_status, notice_headline, notice_text};
 
     fn done() -> JobDone {
         JobDone {
@@ -797,6 +855,139 @@ mod tests {
                 crate::text::header_command(&long.command)
             )
         );
+    }
+
+    /// `headline_parts` is `notice_headline`'s inverse: every headline shape that exists reads back into
+    /// its parts, the parts put back together are the headline byte for byte, and the outcome is the
+    /// one the verdict means.
+    #[test]
+    fn headline_parts_round_trips_every_headline_shape() {
+        let shapes = [
+            (done(), JobOutcome::Ok),
+            (
+                JobDone {
+                    exit: Some(1),
+                    ..done()
+                },
+                JobOutcome::Failed,
+            ),
+            // A signal death the user did not ask for.
+            (
+                JobDone {
+                    exit: Some(-1),
+                    ..done()
+                },
+                JobOutcome::Failed,
+            ),
+            (
+                JobDone {
+                    exit: None,
+                    timed_out: true,
+                    elapsed: Duration::from_secs(600),
+                    ..done()
+                },
+                JobOutcome::Failed,
+            ),
+            (
+                JobDone {
+                    exit: None,
+                    killed: true,
+                    ..done()
+                },
+                JobOutcome::Killed,
+            ),
+            // Ended without a status of its own: reads as killed.
+            (
+                JobDone {
+                    exit: None,
+                    ..done()
+                },
+                JobOutcome::Killed,
+            ),
+            (
+                JobDone {
+                    elapsed: Duration::from_secs(72),
+                    ..done()
+                },
+                JobOutcome::Ok,
+            ),
+            // A script: its first line and ` …`.
+            (
+                JobDone {
+                    command: "npm run build\nnpm test".to_owned(),
+                    ..done()
+                },
+                JobOutcome::Ok,
+            ),
+            // A long line, tail-cut.
+            (
+                JobDone {
+                    command: "x".repeat(100),
+                    ..done()
+                },
+                JobOutcome::Ok,
+            ),
+            // A command that holds the verdict's closing `] ` itself.
+            (
+                JobDone {
+                    command: "echo '[a] b' ] c".to_owned(),
+                    exit: Some(2),
+                    ..done()
+                },
+                JobOutcome::Failed,
+            ),
+            // No command at all.
+            (
+                JobDone {
+                    command: String::new(),
+                    ..done()
+                },
+                JobOutcome::Ok,
+            ),
+        ];
+        for (job, outcome) in shapes {
+            let head = notice_headline(&job);
+            let end = headline_parts(&head).unwrap_or_else(|| panic!("{head:?} did not parse"));
+            assert_eq!(end.id, job.id, "{head:?}");
+            assert_eq!(end.status, job_status(&job), "{head:?}");
+            assert_eq!(
+                end.command,
+                crate::text::header_command(&job.command),
+                "{head:?}"
+            );
+            assert_eq!(end.outcome, outcome, "{head:?}");
+            assert_eq!(
+                format!(
+                    "[background job {} finished: {}] {}",
+                    end.id, end.status, end.command
+                ),
+                head
+            );
+        }
+        // The whole notice (headline, then the output) reads by its first line.
+        let text = format!("{}\nall green\n", notice_headline(&done()));
+        assert_eq!(
+            headline_parts(&text),
+            headline_parts(&notice_headline(&done()))
+        );
+    }
+
+    /// A text that is not a job's headline — a message from another process, a broken bracket, a verdict
+    /// that is no verdict — is not one.
+    #[test]
+    fn headline_parts_refuses_what_is_not_a_headline() {
+        for text in [
+            "",
+            "deploy finished",
+            "<hc from=\"t2m\">[background job b1 finished: exit 0 after 1s] x</hc>",
+            "[background job b1 finished: exit 0 after 1s make test",
+            "[background job b1 done: exit 0 after 1s] make test",
+            "[background job  finished: killed] make test",
+            "[background job b1 finished: exit zero after 1s] make test",
+            "[background job b1 finished: exited] make test",
+        ] {
+            assert_eq!(headline_parts(text), None, "{text:?}");
+        }
     }
 
     // A missing (or empty) log leaves the headline alone; a real one is appended under the foreground caps.

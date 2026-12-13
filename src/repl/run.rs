@@ -1026,13 +1026,18 @@ pub async fn run(params: RunParams) -> Result<(), ReplError> {
         } else {
             repl.notices.take_held()
         };
+        // Each is an event of one activity group, so the held headlines come back as one line (`◇ 2 jobs
+        // finished`), which the `▌` block below settles above itself.
         for n in &ahead {
-            repl.handles.tr.notice(&n.display);
+            repl.handles.tr.job_end(&n.display);
         }
         // The ▌ echo comes FIRST, so what the user typed is on screen even if the model
-        // pick below fails. A notice prints its ONE headline instead — its output belongs to the model,
-        // not to the scrollback (the file is there for whoever wants all of it).
-        if notice {
+        // pick below fails. A job's notice is an event of the group the turn it wakes runs in — its
+        // output belongs to the model, not to the scrollback (the file is there for whoever wants all of
+        // it) — and the flush notice or a message from another process prints its ONE line.
+        if job_notice {
+            repl.handles.tr.job_end(&input.display);
+        } else if notice {
             // A held message already showed its headline when it asked.
             if !held {
                 repl.handles.tr.notice(&input.display);
@@ -1049,6 +1054,8 @@ pub async fn run(params: RunParams) -> Result<(), ReplError> {
                     back.push(input.clone());
                 }
                 repl.notices.put_back(back);
+                // The job ends raised the group's widget for a turn that will not run: it settles here.
+                repl.handles.tr.reset_turn();
                 // No turn runs, so none reports the state that settles the host: a notice taken above no
                 // longer holds it `Busy`, and only a report recomputes that (`Presenter::notice_taken`).
                 repl.handles.pres.set_state(State::Idle);

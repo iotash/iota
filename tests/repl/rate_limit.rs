@@ -348,8 +348,8 @@ async fn a_failed_probe_backs_off_and_prints_one_line() {
     assert_eq!(t0.elapsed(), Duration::from_secs(14 + 60 + 120));
 }
 
-/// A typed message under the hold goes at once, carrying the held notices ahead of it — on screen too: their
-/// headlines, then the user's block.
+/// A typed message under the hold goes at once, carrying the held notices ahead of it — on screen too: the
+/// held headlines come back as ONE line, `◇ 2 jobs finished`, then the user's block.
 #[tokio::test(start_paused = true)]
 async fn a_typed_message_carries_the_held_notices_ahead_of_it() {
     let log = Log::default();
@@ -365,10 +365,13 @@ async fn a_typed_message_carries_the_held_notices_ahead_of_it() {
     assert_eq!(said(&log.send(LADDER)), ["n:1", "n:2", "go"]);
     let events = fx.ui.events();
     let at = |pred: &dyn Fn(&UiEvent) -> bool| events.iter().rposition(pred).expect("event");
-    let b2 =
-        at(&|e| matches!(e, UiEvent::Print(l) if l.iter().any(|l| strip_sgr(l) == headline(2))));
+    let carried = at(
+        &|e| matches!(e, UiEvent::Print(l) if l.iter().any(|l| strip_sgr(l) == "◇ 2 jobs finished")),
+    );
     let go = at(&|e| matches!(e, UiEvent::UserBlock(d) if d == "go"));
-    assert!(b2 < go, "the carried headlines come first");
+    assert!(carried < go, "the carried headlines come first");
+    assert_eq!(fx.count("◇ 2 jobs finished"), 1, "{:#?}", fx.printed());
+    assert_eq!(fx.count("[background job b1"), 0, "{:#?}", fx.printed());
 }
 
 /// `/model` onto another model ends the wait: the held notices go at once, to the new model.

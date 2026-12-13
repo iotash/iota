@@ -5,6 +5,11 @@
 //! thinking only = the `"◇ thought for Ns"` marker), which is also exactly what verbose
 //! mode produces by settling after every event. Failed calls always break out as their
 //! own red rows — aggregation never swallows an error.
+//!
+//! A background job's end is an event of the group that is running when its notice arrives: it scrolls
+//! through the widget like a call's return and the summary counts it (`· job b1 finished`, `· 3 jobs
+//! finished`); a group with nothing else settles into the job's own line. A failed job is red and breaks
+//! out like a failed call.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -15,6 +20,7 @@ use crate::tool::{Artifact, ArtifactKind};
 use crate::repl::render::diff::DiffRows;
 use crate::repl::render::styles::{dim, red, truncate_runes};
 use crate::repl::render::transcript::{BlockKind, Inner, Transcript};
+use crate::shell::jobs::{JobEnd, JobOutcome};
 use crate::text::go_duration;
 use crate::ui::facade::{Block, Layout};
 use crate::ui::render::label::paint_label;
@@ -58,15 +64,17 @@ pub struct ActivityGroup {
     /// Red breakout rows appended under the summary.
     pub fail_lines: Vec<String>,
     /// The jobs the group's calls started — yielded or `background: true` — by id, for the summary's
-    /// `job b3 running` / `3 jobs running` segment.
+    /// `job b3 started` / `3 jobs started` segment.
     pub jobs: Vec<String>,
+    /// The background jobs whose end landed in the group, in arrival order.
+    pub ends: Vec<JobEnd>,
 }
 
 impl ActivityGroup {
     /// Whether anything settled into the group — the guard between "a group worth
     /// summarizing" and "a raised widget still composing".
     pub fn has_events(&self) -> bool {
-        self.tools > 0 || self.thinks > 0
+        self.tools > 0 || self.thinks > 0 || !self.ends.is_empty()
     }
 }
 
@@ -117,18 +125,23 @@ pub(crate) fn raise_pending(inner: &mut Inner) {
 /// The group's settled form (transcript.go `groupLinesLocked`):
 ///
 /// - thinking only        → `"◇ thought for 15s"` (the classic marker)
+/// - job ends only        → [`jobs_alone`]: one job's own line, or `◇ 3 jobs finished`
 /// - a lone unthought call → the classic header + result lines (a yielded call: its receipt row over
 ///   the output it had so far)
-/// - anything else        → one summary line — with the jobs its calls started, `job b3 running` or
-///   `3 jobs running` — + red breakout rows per failure
+/// - anything else        → one summary line — with the jobs its calls started, `job b3 started` or
+///   `3 jobs started`, and the jobs that ended in it ([`job_segments`]) — + red breakout rows per
+///   failure, a failed job's among them
 ///
 /// The summary's clock counts a yielded call up to its yield only, and the line never changes once it
-/// is down: the job's notice lands later as a line of its own.
+/// is down: it says what the group did, never what is still running.
 fn group_lines(g: &ActivityGroup) -> Vec<String> {
-    if g.tools == 0 {
+    if g.tools == 0 && g.thinks == 0 {
+        return jobs_alone(&g.ends);
+    }
+    if g.tools == 0 && g.ends.is_empty() {
         return vec![dim(&format!("◇ thought for {}", elapsed(g.think_dur)))];
     }
-    if g.tools == 1 && g.thinks == 0 {
+    if g.tools == 1 && g.thinks == 0 && g.ends.is_empty() {
         // The classic block keeps the note too: a lone call that folds away would
         // otherwise be the one case where a call's note is visible while it runs and
         // gone once it finishes.
@@ -144,28 +157,115 @@ fn group_lines(g: &ActivityGroup) -> Vec<String> {
         ));
         return lines;
     }
-    let mut summary = format!(
-        "ran {} {} in {}",
-        g.tools,
-        plural_tools(g.tools),
-        elapsed(g.tools_dur)
-    );
+    let mut parts = Vec::new();
     if g.thinks > 0 {
-        summary = format!("thought for {} · {summary}", elapsed(g.think_dur));
+        parts.push(format!("thought for {}", elapsed(g.think_dur)));
     }
-    let jobs = match g.jobs.as_slice() {
-        [] => String::new(),
-        [id] => format!(" · job {id} running"),
-        many => format!(" · {} jobs running", many.len()),
-    };
-    summary.push_str(&jobs);
-    let mut line = dim(&format!("◇ {summary}"));
+    if g.tools > 0 {
+        parts.push(format!(
+            "ran {} {} in {}",
+            g.tools,
+            plural_tools(g.tools),
+            elapsed(g.tools_dur)
+        ));
+    }
+    match g.jobs.as_slice() {
+        [] => {}
+        [id] => parts.push(format!("job {id} started")),
+        many => parts.push(format!("{} jobs started", many.len())),
+    }
+    let (ended, ended_failed) = job_segments(&g.ends);
+    let mut line = dim(&format!("◇ {}{ended}", parts.join(" · ")));
     if g.fails > 0 {
         line.push_str(&red(&format!(" · {} failed", g.fails)));
+    }
+    if !ended_failed.is_empty() {
+        line.push_str(&red(&ended_failed));
     }
     let mut lines = vec![line];
     lines.extend(g.fail_lines.iter().cloned());
     lines
+}
+
+/// `job b1 · exit 0 after 42s · make test`: the job, its [`crate::shell::jobs::job_status`] verdict and
+/// the command's header label.
+fn job_line(end: &JobEnd) -> String {
+    if end.command.is_empty() {
+        format!("job {} · {}", end.id, end.status)
+    } else {
+        format!("job {} · {} · {}", end.id, end.status, end.command)
+    }
+}
+
+/// A job's end as a row in the widget's body: `✓ job b1 · …` dim — a kill too, the user's own doing —
+/// or `✗ job b2 · …` red, the same row a failure breaks out as under the summary.
+fn job_event_row(end: &JobEnd) -> String {
+    match end.outcome {
+        JobOutcome::Failed => job_fail_row(end),
+        JobOutcome::Ok | JobOutcome::Killed => dim(&format!("✓ {}", job_line(end))),
+    }
+}
+
+/// A failed job's red breakout row: `✗ job b2 · exit 1 after 42s · make test`.
+fn job_fail_row(end: &JobEnd) -> String {
+    red(&format!("✗ {}", job_line(end)))
+}
+
+/// The settled form of a group that holds nothing but job ends — one job is its own line (`◇ job b1 ·
+/// exit 0 after 42s · make test`, a failed one only its red `✗` row); more are counted (`◇ 3 jobs
+/// finished · 1 killed`, red `· 1 job failed`) over a red row per failure. Shared with the resume replay.
+pub(crate) fn jobs_alone(ends: &[JobEnd]) -> Vec<String> {
+    match ends {
+        [] => Vec::new(),
+        [end] if end.outcome == JobOutcome::Failed => vec![job_fail_row(end)],
+        [end] => vec![dim(&format!("◇ {}", job_line(end)))],
+        many => {
+            let (ended, failed) = job_segments(many);
+            let mut head = dim(&format!("◇ {}", ended.trim_start_matches(" · ")));
+            if !failed.is_empty() {
+                head.push_str(&red(&failed));
+            }
+            let mut lines = vec![head];
+            lines.extend(job_fail_rows(many));
+            lines
+        }
+    }
+}
+
+/// The red breakout rows of the failed jobs among `ends`, in arrival order.
+pub(crate) fn job_fail_rows(ends: &[JobEnd]) -> Vec<String> {
+    ends.iter()
+        .filter(|e| e.outcome == JobOutcome::Failed)
+        .map(job_fail_row)
+        .collect()
+}
+
+/// The summary's segments for the jobs that ended in the group, dim and red, each with its leading ` · `:
+/// one job keeps its id — `· job b1 finished`, `· job b2 killed`, or (red) `· job b2 failed`; more are
+/// counted — `· 3 jobs finished` (every end, the failed and the killed among them), `· 1 killed`, and
+/// (red) `· 2 jobs failed`. Empty strings for no ends. Shared with the resume replay.
+pub(crate) fn job_segments(ends: &[JobEnd]) -> (String, String) {
+    match ends {
+        [] => (String::new(), String::new()),
+        [end] => match end.outcome {
+            JobOutcome::Ok => (format!(" · job {} finished", end.id), String::new()),
+            JobOutcome::Killed => (format!(" · job {} killed", end.id), String::new()),
+            JobOutcome::Failed => (String::new(), format!(" · job {} failed", end.id)),
+        },
+        many => {
+            let count = |o| many.iter().filter(|e| e.outcome == o).count();
+            let ended = match count(JobOutcome::Killed) {
+                0 => format!(" · {} jobs finished", many.len()),
+                killed => format!(" · {} jobs finished · {killed} killed", many.len()),
+            };
+            let failed = match count(JobOutcome::Failed) {
+                0 => String::new(),
+                1 => " · 1 job failed".to_owned(),
+                n => format!(" · {n} jobs failed"),
+            };
+            (ended, failed)
+        }
+    }
 }
 
 /// The classic block's rows under the header: a yielded call's receipt row (`⎿ still running after 20s
@@ -269,7 +369,8 @@ fn plural_tools(n: u32) -> &'static str {
 }
 
 /// Refreshes the widget's live status-row prefix from the group's counters
-/// (`"3 tools · 1.2k tokens"`; transcript.go `callDetailLocked`).
+/// (`"3 tools · 1 job · 1.2k tokens"`; transcript.go `callDetailLocked`) — the jobs are those that
+/// ended in the group.
 fn call_detail(inner: &mut Inner) {
     let mut parts = Vec::new();
     if inner.grp.tools > 0 {
@@ -278,6 +379,11 @@ fn call_detail(inner: &mut Inner) {
             inner.grp.tools,
             plural_tools(inner.grp.tools)
         ));
+    }
+    match inner.grp.ends.len() {
+        0 => {}
+        1 => parts.push("1 job".to_owned()),
+        n => parts.push(format!("{n} jobs")),
     }
     if inner.grp.think_tokens > 0 {
         parts.push(format!("{} tokens", tokens(inner.grp.think_tokens)));
@@ -326,7 +432,7 @@ impl Transcript {
     /// In verbose mode the group settles immediately. `art` is what the call posted for
     /// the user's eyes — a `Note` becomes the event row's trailing detail, a `Job` the
     /// receipt of a call that is a background job now (the row's snippet, the classic
-    /// block's `⎿` line, the summary's `job b3 running`) — and the model is never billed
+    /// block's `⎿` line, the summary's `job b3 started`) — and the model is never billed
     /// for it.
     pub fn finish_call(
         &self,
@@ -375,6 +481,34 @@ impl Transcript {
         );
         inner.u.call_line(&row);
         ensure_widget(&mut inner, &dim("Working…"));
+        call_detail(&mut inner);
+    }
+
+    /// Records a background job's end into the running group — the notice's `headline`
+    /// ([`crate::shell::jobs::notice_headline`]), drained at a round boundary or waking the idle loop.
+    /// Like a call's return: a body row scrolling through the widget (raised, `Working…`, when no group
+    /// runs), the detail's `N job(s)`, a failure's red breakout, and in verbose mode an immediate settle.
+    /// The group is not cut: what runs after the notice joins the same summary. A text that is not a job's
+    /// headline is printed as a notice line.
+    pub fn job_end(&self, headline: &str) {
+        let Some(end) = crate::shell::jobs::headline_parts(headline) else {
+            self.notice(headline);
+            return;
+        };
+        let mut inner = self.lock();
+        if !inner.grp.up {
+            ensure_widget(&mut inner, &dim("Working…"));
+        }
+        let row = job_event_row(&end);
+        if end.outcome == JobOutcome::Failed {
+            inner.grp.fail_lines.push(row.clone());
+        }
+        inner.grp.ends.push(end);
+        if inner.verbose_on() {
+            settle_group(&mut inner);
+            return;
+        }
+        inner.u.call_line(&row);
         call_detail(&mut inner);
     }
 

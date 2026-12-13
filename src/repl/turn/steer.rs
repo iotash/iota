@@ -15,7 +15,8 @@ use crate::repl::render::transcript::Transcript;
 /// The steering bookkeeping of one turn (Go's `steer` closure on `Run`'s
 /// stack): draining echoes the `▌` block — which SETTLES the running activity group, the
 /// user being a stronger boundary than content. A background job's
-/// completion notice arrives the same way and is echoed as a notice line instead.
+/// completion notice arrives the same way and is an event of the running group instead
+/// (`Transcript::job_end`): it does not cut the group.
 ///
 /// A bot's memory-flush notice is never injected: it is a turn of its own (docs/design/bot-mode.md §3.6.1).
 /// One taken off the queue mid-turn is HELD and handed back to the loop, which queues it again after the
@@ -77,17 +78,19 @@ impl Steerer {
                 continue;
             }
             // A host notice (a background job finished) rides the SAME queue and lands at the same
-            // boundary, but it is not the user speaking: one dim headline, and the message says so.
-            // It settles the running group exactly as the `▌` block does — the headline goes
-            // under the call that was running when the job ended, not above its rows. A message from
-            // another process is the same kind of thing and lands the same way.
+            // boundary, but it is not the user speaking, and the message says so. On screen it is an
+            // event of the running group, like a call's return: the group goes on, and its summary
+            // counts the job. A message from another process is a line of its own, under the call
+            // that was running when it came — it settles the group exactly as the `▌` block does.
             let m = if input.kind.is_notice() {
-                self.tr.boundary_notice(&input.display);
                 let m = Message::notice(input.text.clone());
                 // Only a job's notice goes back to the gate: a message from outside is not automatic
                 // work, and a rollback loses it as it loses a line the user steered in (X-85).
                 if input.kind == InputKind::Notice {
+                    self.tr.job_end(&input.display);
                     self.injected.push(input);
+                } else {
+                    self.tr.boundary_notice(&input.display);
                 }
                 m
             } else {

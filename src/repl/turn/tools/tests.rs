@@ -1291,10 +1291,11 @@ async fn steer_echo_settles_the_group_before_the_bottom_mount() {
 }
 
 // New (phase C): a background job that finishes MID-TURN rides the same queue a steering message does and
-// lands at the same round boundary — but as a NOTICE: one dim line instead of the `▌` block, and a
-// `Body::Notice` message the model sees as ordinary user text.
+// lands at the same round boundary — but as a NOTICE: a `Body::Notice` message the model sees as ordinary
+// user text, and on screen an event of the running group, not a `▌` block: a row through the widget, the
+// group not cut, the summary counting it.
 #[tokio::test]
-async fn a_job_notice_lands_at_the_round_boundary_as_a_notice() {
+async fn a_job_notice_joins_the_running_group_at_the_round_boundary() {
     let dispatch = Arc::new(StaticDispatcher::new(&["read_file"]));
     let fx = Fx::new(
         dispatch,
@@ -1333,16 +1334,34 @@ async fn a_job_notice_lands_at_the_round_boundary_as_a_notice() {
         "the notice never reached the model"
     );
 
-    // On screen it is a dim one-liner, never a `▌` block.
+    // On screen it is an event of the running group, never a `▌` block.
     let events = fx.events();
     assert!(
         !events.iter().any(|e| matches!(e, UiEvent::UserBlock(_))),
         "a notice must not echo as something the user typed: {events:#?}"
     );
+    assert!(
+        events.iter().any(|e| matches!(e, UiEvent::CallLine(l)
+            if crate::text::ansi::strip_sgr(l) == "✓ job b1 · exit 0 after 2s · make test")),
+        "the job's end never scrolled through the widget: {events:#?}"
+    );
     let printed = plain(&events).join("\n");
     assert!(
-        printed.contains("[background job b1 finished: exit 0 after 2s] make test"),
-        "the headline is missing from the transcript:\n{printed}"
+        !printed.contains("[background job"),
+        "the headline is the model's, the transcript draws the event:\n{printed}"
+    );
+    // One summary for the call and the job: the group was not cut in two.
+    let summary = printed
+        .lines()
+        .find(|l| l.starts_with("◇ ran 1 tool in "))
+        .unwrap_or_else(|| panic!("no group summary:\n{printed}"));
+    assert!(
+        summary.ends_with(" · job b1 finished"),
+        "{summary:?}\n{printed}"
+    );
+    assert!(
+        !printed.contains("[read_file"),
+        "the call settled as a block of its own:\n{printed}"
     );
     assert!(
         !printed.contains("all green"),

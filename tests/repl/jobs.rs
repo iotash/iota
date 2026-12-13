@@ -126,24 +126,38 @@ async fn an_idle_notice_runs_a_turn_without_the_user_echo() {
         .await
         .expect("clean exit");
 
-    // Not the user speaking: no reverse-video block, one dim headline instead.
+    // Not the user speaking: no reverse-video block. The job's end is the group the turn it wakes runs in:
+    // a row through the widget, then — the turn ran nothing else — the job's own line above the reply.
     assert!(
         !ui.events()
             .iter()
             .any(|e| matches!(e, UiEvent::UserBlock(_))),
         "a notice must not echo as a typed message"
     );
-    let lines = printed(&ui);
     assert!(
-        lines.iter().any(|l| l.contains(headline)),
-        "the headline never reached the transcript:\n{lines:#?}"
+        ui.events().iter().any(|e| matches!(e, UiEvent::CallLine(l)
+            if strip_sgr(l) == "✓ job b1 · exit 0 after 42s · make test")),
+        "the job's end never scrolled through the widget"
+    );
+    let lines = printed(&ui);
+    let line = lines
+        .iter()
+        .position(|l| l == "◇ job b1 · exit 0 after 42s · make test")
+        .unwrap_or_else(|| panic!("the job's line never reached the transcript:\n{lines:#?}"));
+    assert!(
+        !lines.iter().any(|l| l.contains("[background job")),
+        "the headline is the model's, not the scrollback's:\n{lines:#?}"
     );
     assert!(
         !lines.iter().any(|l| l.contains("all green")),
         "the job's output belongs to the model, not the scrollback:\n{lines:#?}"
     );
-    // The turn RAN: the model answered it.
-    assert!(lines.iter().any(|l| l.contains("noted")), "{lines:#?}");
+    // The turn RAN: the model answered it, under the job's line.
+    let reply = lines
+        .iter()
+        .position(|l| l.contains("noted"))
+        .unwrap_or_else(|| panic!("{lines:#?}"));
+    assert!(line < reply, "{lines:#?}");
 
     // …and the log carries it as a notice, whole text and all.
     let sess = store.load(&id, ProviderKind::OpenAi).expect("load");
@@ -163,6 +177,60 @@ async fn an_idle_notice_runs_a_turn_without_the_user_echo() {
             .expect("log")
             .contains(r#""notice":true"#)
     );
+}
+
+// A job that ends while a turn's tools run joins the group that is running: at the round boundary its end
+// scrolls through the widget, the call after it lands in the same group, and the one summary counts the job —
+// the group is not cut in three.
+#[tokio::test]
+async fn a_mid_turn_end_joins_the_running_group() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let store = SessionStore::new(tmp.path().join("sessions"));
+    let headline = "[background job b1 finished: exit 0 after 42s] make test";
+    let ui = ScriptedUi::new(vec![
+        Reply::Input(Input {
+            display: "go".to_owned(),
+            text: "go".to_owned(),
+            kind: InputKind::Typed,
+        }),
+        // The first round's boundary: the job ended while `read_file` ran.
+        Reply::Queued(vec![Input {
+            display: headline.to_owned(),
+            text: format!("{headline}\nall green\n"),
+            kind: InputKind::Notice,
+        }]),
+        Reply::Queued(Vec::new()),
+        Reply::Interrupted,
+    ]);
+    let mut p = params(&ui, &store, None, Jobs::new(tmp.path()));
+    let call = |id: &str| iota::testing::tool_call_with(id, "read_file", &[("path", "a")]);
+    p.provider = Box::new(FakeProvider::new().with_tools().rounds([
+        iota::testing::Round::calls(vec![call("c1")]),
+        iota::testing::Round::calls(vec![call("c2")]),
+        iota::testing::Round::text("done"),
+    ]));
+    p.dispatch = Arc::new(StaticDispatcher::new(&["read_file"])) as Arc<dyn Dispatcher>;
+    iota::repl::run(p).await.expect("clean exit");
+
+    assert!(
+        ui.events().iter().any(|e| matches!(e, UiEvent::CallLine(l)
+            if strip_sgr(l) == "✓ job b1 · exit 0 after 42s · make test")),
+        "the job's end never scrolled through the widget"
+    );
+    let lines = printed(&ui);
+    let summaries: Vec<&String> = lines.iter().filter(|l| l.starts_with("◇ ")).collect();
+    assert_eq!(summaries.len(), 1, "the group was cut:\n{lines:#?}");
+    assert!(
+        summaries[0].starts_with("◇ ran 2 tools in ")
+            && summaries[0].ends_with(" · job b1 finished"),
+        "{lines:#?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.contains("[background job")),
+        "{lines:#?}"
+    );
+    let at = |s: &str| lines.iter().position(|l| l.contains(s));
+    assert!(at("◇ ran 2 tools") < at("done"), "{lines:#?}");
 }
 
 // New (phase C): the loop installs the delivery sink on the registry at startup, so a completion — even
@@ -397,8 +465,8 @@ async fn the_kill_tab_ends_the_checked_job_and_its_notice_lands() {
     let lines = printed(&ui);
     let notice = "[background job b1 finished: killed] sleep 30";
     assert!(
-        lines.iter().any(|l| l.contains(notice)),
-        "the killed job's notice never landed:\n{lines:#?}"
+        lines.iter().any(|l| l == "◇ job b1 · killed · sleep 30"),
+        "the killed job's line never landed:\n{lines:#?}"
     );
     assert!(lines.iter().any(|l| l.contains("noted")), "{lines:#?}");
     assert_eq!(

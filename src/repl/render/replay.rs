@@ -4,8 +4,9 @@
 //! The replay mirrors the LIVE layout rather than the log: user messages as full-width
 //! reversed blocks, assistant replies through the markdown renderer, and one blank line
 //! between blocks. Tool activity is deliberately NOT replayed verbatim — each run of tool
-//! results collapses into the live summary's timeless form, a dim `"◇ ran N tool(s)"` line
-//! — except interactive tools, whose results replay as their `"?"` record blocks: those
+//! results collapses into the live summary's timeless form, a dim `"◇ ran N tool(s)"` line,
+//! and a background job's end joins it as the live group counts it (`· job b1 finished`), or is
+//! its own line when the round ran nothing else — except interactive tools, whose results replay as their `"?"` record blocks: those
 //! are the user's own answers. Reasoning and tool bodies are never replayed.
 
 use std::path::Path;
@@ -15,8 +16,9 @@ use crate::markdown::hyperlink;
 use crate::provider::model::{Attachment, Message, Role};
 use crate::sync::lock;
 
-use crate::repl::render::group::ask_record_lines;
-use crate::repl::render::styles::dim;
+use crate::repl::render::group::{ask_record_lines, job_fail_rows, job_segments, jobs_alone};
+use crate::repl::render::styles::{dim, red};
+use crate::shell::jobs::JobEnd;
 use crate::ui::facade::{Block, UserBlock};
 
 /// How many rounds a resume replays (chat/replay.go:19 `resumeEchoRounds`). Every path takes the same cap:
@@ -165,16 +167,41 @@ impl Echo {
     }
 }
 
-/// Commits the round's aggregated tool-activity line, once something else is about to
-/// print (or the replay ends), so it lands ABOVE the round's reply like the live summary.
-fn flush_tools(w: &mut Echo, n: &mut u32) {
-    if *n == 0 {
+/// The activity a replayed round has gathered since its last printed block: tool results and the
+/// job ends that landed among them.
+#[derive(Default)]
+struct Activity {
+    tools: u32,
+    ends: Vec<JobEnd>,
+}
+
+/// Commits the round's aggregated activity line, once something else is about to print (or the
+/// replay ends), so it lands ABOVE the round's reply like the live summary: `◇ ran N tool(s)` with
+/// the live summary's job segments and a failed job's red row, or the job ends alone in the live
+/// group's form.
+fn flush_activity(w: &mut Echo, act: &mut Activity) {
+    let Activity { tools, ends } = std::mem::take(act);
+    let lines = if tools == 0 {
+        jobs_alone(&ends)
+    } else {
+        let unit = if tools == 1 { "tool" } else { "tools" };
+        let (ended, failed) = job_segments(&ends);
+        let mut line = dim(&format!("◇ ran {tools} {unit}{ended}"));
+        if !failed.is_empty() {
+            line.push_str(&red(&failed));
+        }
+        let mut lines = vec![line];
+        lines.extend(job_fail_rows(&ends));
+        lines
+    };
+    if lines.is_empty() {
         return;
     }
-    let unit = if *n == 1 { "tool" } else { "tools" };
-    w.write(&dim(&format!("◇ ran {n} {unit}")));
-    w.write("\n\n");
-    *n = 0;
+    for ln in lines {
+        w.write(&ln);
+        w.write("\n");
+    }
+    w.write("\n");
 }
 
 /// Replays `msgs` (as returned by [`resume_echo`]) as conversation blocks (chat/replay.go:56-160
@@ -212,18 +239,25 @@ pub(crate) fn echo_rounds(
         .filter(|n| !n.is_empty())
         .collect();
 
-    let mut tool_results: u32 = 0;
+    let mut act = Activity::default();
     for msg in msgs {
         match msg.role() {
-            // A host notice replays as the ONE dim line it was printed as, not as a `▌` block: the
-            // rest of its text is the job output the model read, and the log file still holds it.
+            // A job's end joins the round's activity, as it joined the live group: its headline is
+            // what the transcript drew from, the rest of its text is the job output the model read,
+            // and the log file still holds it.
             Role::User if msg.is_notice() => {
-                flush_tools(&mut w, &mut tool_results);
+                if let Some(end) = crate::shell::jobs::headline_parts(&msg.content) {
+                    act.ends.push(end);
+                    continue;
+                }
+                // Any other notice — a message from another process — replays as the ONE dim line it
+                // was printed as, not as a `▌` block.
+                flush_activity(&mut w, &mut act);
                 w.write(&dim(msg.content.lines().next().unwrap_or_default()));
                 w.write("\n\n");
             }
             Role::User => {
-                flush_tools(&mut w, &mut tool_results);
+                flush_activity(&mut w, &mut act);
                 w.extend([Block::laid(UserBlock::new(&msg.content, claimed))]);
                 // Named per-file lines instead of a bare count; canvas copies are
                 // suppressed (see `rendered`).
@@ -248,7 +282,7 @@ pub(crate) fn echo_rounds(
                 if msg.content.is_empty() && msg.attachments.is_empty() {
                     continue; // a tool-call-only step; its results are counted below
                 }
-                flush_tools(&mut w, &mut tool_results);
+                flush_activity(&mut w, &mut act);
                 if !msg.content.is_empty() {
                     w.extend(render_markdown(msg.content.trim_end_matches('\n'), width));
                 }
@@ -274,7 +308,7 @@ pub(crate) fn echo_rounds(
                 if interactive(msg.tool_call_name()) {
                     // The user's own answers replay as the "?" record block, in the live
                     // block's exact styling (the shared renderer).
-                    flush_tools(&mut w, &mut tool_results);
+                    flush_activity(&mut w, &mut act);
                     for ln in ask_record_lines(&msg.content, msg.is_error()) {
                         w.write(&ln);
                         w.write("\n");
@@ -282,12 +316,12 @@ pub(crate) fn echo_rounds(
                     w.write("\n");
                     continue;
                 }
-                tool_results += 1;
+                act.tools += 1;
             }
             Role::System => {}
         }
     }
-    flush_tools(&mut w, &mut tool_results);
+    flush_activity(&mut w, &mut act);
     w.finish()
 }
 
@@ -569,6 +603,54 @@ mod tests {
             out.find("◇ ran 2 tools") < out.find("final answer"),
             "the tool line must precede the round's reply:\n{out}"
         );
+    }
+
+    // A job's end replays as the live group drew it: a segment of the round's tool line when it
+    // landed among the calls, a line of its own when it woke the loop, a count when several came back
+    // together, and a failure's red row; a message from another process stays its own dim line.
+    #[test]
+    fn test_echo_rounds_job_ends() {
+        let ok = |id: &str| {
+            Message::notice(format!(
+                "[background job {id} finished: exit 0 after 42s] make {id}\nall green"
+            ))
+        };
+        let msgs = vec![
+            user("build it"),
+            calls("shell"),
+            tool("shell", "out"),
+            ok("b1"),
+            tool("shell", "out"),
+            assistant("built"),
+            ok("b3"),
+            assistant("b3 is done"),
+            Message::notice("[background job b4 finished: exit 2 after 1m 5s] cargo clippy"),
+            ok("b5"),
+            user("and now?"),
+            Message::notice("<hc from=\"t2m\">deploy</hc>"),
+            assistant("ok"),
+        ];
+        let out = plain(&echo_rounds(&msgs, no_ask, 80, None, None));
+        let want = [
+            "◇ ran 2 tools · job b1 finished",
+            "built",
+            "◇ job b3 · exit 0 after 42s · make b3",
+            "b3 is done",
+            "◇ 2 jobs finished · 1 job failed",
+            "✗ job b4 · exit 2 after 1m 5s · cargo clippy",
+            "and now?",
+            "<hc from=\"t2m\">deploy</hc>",
+            "ok",
+        ];
+        let mut at = 0;
+        for w in want {
+            let i = out[at..]
+                .find(w)
+                .unwrap_or_else(|| panic!("missing {w:?} after byte {at} in:\n{out}"));
+            at += i + w.len();
+        }
+        assert!(!out.contains("all green"), "{out}");
+        assert!(!out.contains("[background job"), "{out}");
     }
 
     // Go: chat/replay_test.go:110 TestEchoRoundsTrailingToolResults — a history ending in tool

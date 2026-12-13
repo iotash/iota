@@ -216,9 +216,9 @@ fn a_lone_tool_call_keeps_the_classic_block() {
     assert_eq!(rec.joined(), want.join("\n"));
 }
 
-// A background job's headline drained at a round boundary (`Steerer::drain`) lands AFTER
-// the running group's rows, exactly as a steer message's `▌` block does: the group settles
-// first. A plain `notice` would have printed the headline above the call it interrupted.
+// A message from another process drained at a round boundary (`Steerer::drain`) lands AFTER the
+// running group's rows, exactly as a steer message's `▌` block does: the group settles first. A plain
+// `notice` would have printed the line above the call it interrupted.
 #[test]
 fn a_boundary_notice_settles_the_running_group_first() {
     let rec = Rec::default();
@@ -233,7 +233,7 @@ fn a_boundary_notice_settles_the_running_group_first() {
         Duration::from_secs(3),
         None,
     );
-    tr.boundary_notice("[background job b1 finished: exit 0 after 2s] sleep 2; echo done");
+    tr.boundary_notice("<hc from=\"t2m\">deploy done</hc>");
     let mut content = tr.content_block();
     content.push(&["Answer."]);
 
@@ -252,14 +252,299 @@ fn a_boundary_notice_settles_the_running_group_first() {
         "settle".to_owned(),
         format!("print:{}", classic_block.join("|")),
         "print:".to_owned(),
-        format!(
-            "print:{}",
-            dim("[background job b1 finished: exit 0 after 2s] sleep 2; echo done")
-        ),
+        format!("print:{}", dim("<hc from=\"t2m\">deploy done</hc>")),
         "print:".to_owned(),
         "print:Answer.".to_owned(),
     ];
     assert_eq!(rec.joined(), want.join("\n"));
+}
+
+const B1_OK: &str = "[background job b1 finished: exit 0 after 42s] make test";
+const B2_FAIL: &str = "[background job b2 finished: exit 1 after 42s] make test";
+
+// A job that ends while a group runs is an event of that group, like a call's return: a row scrolls
+// through the widget, the detail counts it, the group is NOT cut — the call after it joins the same
+// widget — and the summary says the job finished.
+#[test]
+fn a_job_end_mid_turn_joins_the_running_group() {
+    let rec = Rec::default();
+    let tr = transcript(&rec);
+
+    tr.user("x");
+    tr.open_call("[a]");
+    tr.finish_call("[a]", "ok", false, Duration::from_secs(2), None);
+    tr.job_end(B1_OK);
+    tr.open_call("[b]");
+    tr.finish_call("[b]", "ok", false, Duration::from_secs(3), None);
+    let mut content = tr.content_block();
+    content.push(&["Answer."]);
+
+    let want = [
+        "user:x".to_owned(),
+        "print:".to_owned(),
+        "call:[a]".to_owned(),
+        format!("line:{}", event_line("[a]", "ok", false, "")),
+        format!("call:{}", working()),
+        "detail:1 tool".to_owned(),
+        format!("line:{}", dim("✓ job b1 · exit 0 after 42s · make test")),
+        "detail:1 tool · 1 job".to_owned(),
+        "call:[b]".to_owned(),
+        format!("line:{}", event_line("[b]", "ok", false, "")),
+        format!("call:{}", working()),
+        "detail:2 tools · 1 job".to_owned(),
+        "settle".to_owned(),
+        format!("print:{}", dim("◇ ran 2 tools in 5s · job b1 finished")),
+        "print:".to_owned(),
+        "print:Answer.".to_owned(),
+    ];
+    assert_eq!(rec.joined(), want.join("\n"));
+}
+
+// A group that holds nothing but one job's end — the idle wake-up, a job that outlived its turn —
+// raises the widget itself and settles into the job's own line, with the reply under it.
+#[test]
+fn a_lone_job_end_is_a_line_of_its_own() {
+    let rec = Rec::default();
+    let tr = transcript(&rec);
+
+    tr.job_end("[background job b3 finished: exit 0 after 10m 20s] cargo build");
+    let mut content = tr.content_block();
+    content.push(&["All 212 tests pass."]);
+
+    let want = [
+        format!("call:{}", working()),
+        format!(
+            "line:{}",
+            dim("✓ job b3 · exit 0 after 10m 20s · cargo build")
+        ),
+        "detail:1 job".to_owned(),
+        "settle".to_owned(),
+        format!(
+            "print:{}",
+            dim("◇ job b3 · exit 0 after 10m 20s · cargo build")
+        ),
+        "print:".to_owned(),
+        "print:All 212 tests pass.".to_owned(),
+    ];
+    assert_eq!(rec.joined(), want.join("\n"));
+
+    // A kill is the user's own doing: dim, never red.
+    let rec = Rec::default();
+    let tr = transcript(&rec);
+    tr.job_end("[background job b2 finished: killed] sleep 600");
+    tr.reset_turn();
+    assert!(
+        rec.joined()
+            .ends_with(&format!("print:{}", dim("◇ job b2 · killed · sleep 600"))),
+        "{}",
+        rec.joined()
+    );
+}
+
+// A failed job — a non-zero exit or a timeout — is red: its row in the widget, and a breakout row
+// under the summary that names it, which aggregation never swallows. Alone in its group, the red row
+// is the whole of it.
+#[test]
+fn a_failed_job_is_red_and_breaks_out() {
+    let rec = Rec::default();
+    let tr = transcript(&rec);
+    tr.open_call("[a]");
+    tr.finish_call("[a]", "ok", false, Duration::from_secs(1), None);
+    tr.job_end(B2_FAIL);
+    tr.open_call("[b]");
+    tr.finish_call("[b]", "ok", false, Duration::from_secs(2), None);
+    tr.reset_turn();
+    let row = red("✗ job b2 · exit 1 after 42s · make test");
+    assert!(
+        rec.joined().contains(&format!("line:{row}")),
+        "{}",
+        rec.joined()
+    );
+    let summary = format!("{}{}", dim("◇ ran 2 tools in 3s"), red(" · job b2 failed"));
+    assert!(
+        rec.joined().ends_with(&format!("print:{summary}|{row}")),
+        "{}",
+        rec.joined()
+    );
+
+    // Alone: the red row only.
+    let rec = Rec::default();
+    let tr = transcript(&rec);
+    tr.job_end("[background job b2 finished: timed out after 10m 0s] npm run e2e");
+    tr.reset_turn();
+    assert!(
+        rec.joined().ends_with(&format!(
+            "settle\nprint:{}",
+            red("✗ job b2 · timed out after 10m 0s · npm run e2e")
+        )),
+        "{}",
+        rec.joined()
+    );
+}
+
+// The summary counts the ends: one by id, more by count — every end, the failed and the killed among
+// them — with the kills dim and the failures red after it, a red row per failure, a tool's failure still
+// counted on its own. A group of ends only is `◇ N jobs finished`.
+#[test]
+fn the_summary_counts_the_job_ends() {
+    let end =
+        |id: &str, status: &str| format!("[background job {id} finished: {status}] make {id}");
+
+    // Three, after the group's calls.
+    let rec = Rec::default();
+    let tr = transcript(&rec);
+    tr.open_thinking();
+    tr.settle_thinking(Instant::now());
+    for _ in 0..4 {
+        tr.open_call("[a]");
+        tr.finish_call("[a]", "ok", false, Duration::from_secs(2), None);
+    }
+    for id in ["b1", "b2", "b3"] {
+        tr.job_end(&end(id, "exit 0 after 1s"));
+    }
+    tr.reset_turn();
+    assert!(
+        rec.joined().ends_with(&format!(
+            "print:{}",
+            dim("◇ thought for <1s · ran 4 tools in 8s · 3 jobs finished")
+        )),
+        "{}",
+        rec.joined()
+    );
+
+    // Sixteen, two of them failed and one killed, behind thinking only; a failed tool too.
+    let rec = Rec::default();
+    let tr = transcript(&rec);
+    tr.open_thinking();
+    tr.settle_thinking(Instant::now());
+    tr.open_call("[shell false]");
+    tr.finish_call(
+        "[shell false]",
+        "\n[exit code 1]",
+        true,
+        Duration::from_secs(1),
+        None,
+    );
+    for i in 1..=16 {
+        let status = match i {
+            4 => "exit 2 after 1m 5s",
+            9 => "timed out after 10m 0s",
+            12 => "killed",
+            _ => "exit 0 after 3s",
+        };
+        tr.job_end(&end(&format!("b{i}"), status));
+    }
+    tr.reset_turn();
+    let summary = format!(
+        "{}{}{}",
+        dim("◇ thought for <1s · ran 1 tool in 1s · 16 jobs finished · 1 killed"),
+        red(" · 1 failed"),
+        red(" · 2 jobs failed")
+    );
+    let rows = [
+        fail_line("[shell false]", "\n[exit code 1]"),
+        red("✗ job b4 · exit 2 after 1m 5s · make b4"),
+        red("✗ job b9 · timed out after 10m 0s · make b9"),
+    ];
+    assert!(
+        rec.joined()
+            .ends_with(&format!("print:{summary}|{}", rows.join("|"))),
+        "{}",
+        rec.joined()
+    );
+    assert!(
+        rec.joined().contains("detail:1 tool · 16 jobs"),
+        "{}",
+        rec.joined()
+    );
+
+    // Ends only: counted, and one failure breaks out.
+    let rec = Rec::default();
+    let tr = transcript(&rec);
+    tr.job_end(&end("b1", "exit 0 after 1s"));
+    tr.job_end(&end("b2", "exit 1 after 1s"));
+    tr.job_end(&end("b3", "killed"));
+    tr.reset_turn();
+    let head = format!(
+        "{}{}",
+        dim("◇ 3 jobs finished · 1 killed"),
+        red(" · 1 job failed")
+    );
+    assert!(
+        rec.joined().ends_with(&format!(
+            "print:{head}|{}",
+            red("✗ job b2 · exit 1 after 1s · make b2")
+        )),
+        "{}",
+        rec.joined()
+    );
+
+    // One killed among calls keeps its id: `· job b2 killed`.
+    let rec = Rec::default();
+    let tr = transcript(&rec);
+    tr.open_call("[a]");
+    tr.finish_call("[a]", "ok", false, Duration::from_secs(1), None);
+    tr.job_end(&end("b2", "killed"));
+    tr.reset_turn();
+    assert!(
+        rec.joined().ends_with(&format!(
+            "print:{}",
+            dim("◇ ran 1 tool in 1s · job b2 killed")
+        )),
+        "{}",
+        rec.joined()
+    );
+}
+
+// A job started and ended in the same group reads `· job b3 started · job b3 finished` — the tense-less
+// `started` is what keeps the line true once it is down.
+#[test]
+fn a_job_started_and_ended_in_one_group_says_both() {
+    let rec = Rec::default();
+    let tr = transcript(&rec);
+    tr.open_call("[shell (background) make b3]");
+    tr.finish_call(
+        "[shell (background) make b3]",
+        "Started background job b3 (pid 9). Output: /tmp/b3.log",
+        false,
+        Duration::from_secs(1),
+        Some(&backgrounded("b3")),
+    );
+    tr.job_end("[background job b3 finished: exit 0 after 2s] make b3");
+    tr.reset_turn();
+    assert!(
+        rec.joined().ends_with(&format!(
+            "print:{}",
+            dim("◇ ran 1 tool in 1s · job b3 started · job b3 finished")
+        )),
+        "{}",
+        rec.joined()
+    );
+}
+
+// Verbose mode settles after every event: a job's end is its own line at once, like a call's classic
+// block.
+#[test]
+fn verbose_mode_settles_a_job_end_at_once() {
+    let rec = Rec::default();
+    let tr = transcript(&rec);
+    tr.set_verbose(Some(Box::new(|| true)));
+    tr.job_end(B1_OK);
+    let want = [
+        format!("call:{}", working()),
+        "settle".to_owned(),
+        format!("print:{}", dim("◇ job b1 · exit 0 after 42s · make test")),
+    ];
+    assert_eq!(rec.joined(), want.join("\n"));
+}
+
+// A text that is not a job's headline is drawn as a notice line, as before.
+#[test]
+fn a_job_end_that_does_not_parse_is_a_notice() {
+    let rec = Rec::default();
+    let tr = transcript(&rec);
+    tr.job_end("something else");
+    assert_eq!(rec.joined(), format!("print:{}", dim("something else")));
 }
 
 // Thinking with no tool
@@ -1314,7 +1599,7 @@ fn a_backgrounded_call_keeps_the_classic_result_block() {
 // start is a job too.
 #[test]
 fn the_group_summary_counts_the_jobs_its_calls_started() {
-    // One job: `· job b3 running`.
+    // One job: `· job b3 started`.
     let rec = Rec::default();
     let tr = transcript(&rec);
     tr.open_call("[a]");
@@ -1333,13 +1618,13 @@ fn the_group_summary_counts_the_jobs_its_calls_started() {
     assert!(
         rec.joined().ends_with(&format!(
             "print:{}",
-            dim("◇ ran 3 tools in 20s · job b3 running")
+            dim("◇ ran 3 tools in 20s · job b3 started")
         )),
         "{}",
         rec.joined()
     );
 
-    // Three jobs, one of them backgrounded: `· 3 jobs running`; a failure still breaks out after it.
+    // Three jobs, one of them backgrounded: `· 3 jobs started`; a failure still breaks out after it.
     let rec = Rec::default();
     let tr = transcript(&rec);
     for (i, id) in ["b1", "b2"].iter().enumerate() {
@@ -1374,7 +1659,7 @@ fn the_group_summary_counts_the_jobs_its_calls_started() {
     tr.reset_turn();
     let summary = format!(
         "{}{}",
-        dim("◇ ran 5 tools in 20s · 3 jobs running"),
+        dim("◇ ran 5 tools in 20s · 3 jobs started"),
         red(" · 1 failed")
     );
     let tail = format!(
@@ -1404,7 +1689,7 @@ fn the_group_summary_counts_the_jobs_its_calls_started() {
     assert!(
         rec.joined().ends_with(&format!(
             "print:{}",
-            dim("◇ thought for <1s · ran 3 tools in 20s · job b3 running")
+            dim("◇ thought for <1s · ran 3 tools in 20s · job b3 started")
         )),
         "{}",
         rec.joined()
