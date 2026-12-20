@@ -191,9 +191,9 @@ pub struct ServerStatus {
     /// How the server is authenticated, as the run applies it ([`ServerConfig::effective_auth`]): `oauth`,
     /// `none`, or `auto` — discovered.
     pub auth: AuthMode,
-    /// Whether the server itself asked for a login: an `auto` connect the handshake answered 401/403, or a
-    /// logout that took its token away. What makes an `auto` server with no token file show a login state
-    /// (`not logged in`) instead of none at all.
+    /// Whether the server itself asked for a login: a connect the handshake answered 401/403, a stored login
+    /// it rejected, or a logout that took its token away. What makes an `auto` server with no token file show
+    /// a login state (`not logged in`) instead of none at all.
     pub login_required: bool,
     /// Where the server's tokens stand, read off the store when the snapshot is taken: always for an `oauth`
     /// server; for an `auto` one when a token file says (`logged in`, `expired`) or the server asked
@@ -549,12 +549,13 @@ impl Manager {
             .unwrap_or_default()
     }
 
-    /// The seeded status of server `i`, `Failed` with the error text; a `NotLoggedIn` is the server asking
-    /// for a login, which the status remembers.
+    /// The seeded status of server `i`, `Failed` with the error text; a `NotLoggedIn` or a `LoginRejected` is
+    /// the server asking for a login, which the status remembers.
     fn failed_status(&self, i: usize, err: &McpError) -> ServerStatus {
         let mut status = self.seed_status(i);
         status.state = ServerState::Failed(err.to_string());
-        status.login_required = matches!(err, McpError::NotLoggedIn(_));
+        status.login_required =
+            matches!(err, McpError::NotLoggedIn(_) | McpError::LoginRejected(_));
         status
     }
 

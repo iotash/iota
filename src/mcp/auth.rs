@@ -8,7 +8,8 @@
 //!
 //! - `~/.iota/mcp/auth/<name>.json`, mode 0600, written atomically — one file per server, holding rmcp's
 //!   `StoredCredentials` beside the endpoint and the authorization-server metadata it was issued under, so a
-//!   run refreshes a token without a discovery round trip. A token never enters a config file.
+//!   run refreshes a token without a discovery round trip. A token never enters a config file. Every iota
+//!   process shares the file, so a refresh holds the lock file beside it (`<name>.json.lock`).
 //! - `login`: discovery → the client's identity, in this order: a `client_id` from the config (or
 //!   `--client-id`), else dynamic registration (RFC 7591) when the server offers it, else iota's Client ID
 //!   Metadata Document ([`CLIENT_METADATA_URL`]) when the server accepts one, else an error that names the
@@ -27,14 +28,17 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
 use rmcp::transport::auth::{
     AuthError, AuthorizationCallback, AuthorizationManager, AuthorizationMetadata,
-    AuthorizationMetadataSource, CredentialStore, OAuthClientConfig, StoredCredentials,
-    WWWAuthenticateParams,
+    AuthorizationMetadataSource, CredentialRefreshGuard, CredentialStore, OAuthClientConfig,
+    StoredCredentials, WWWAuthenticateParams,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio_util::sync::CancellationToken;
@@ -66,10 +70,21 @@ const CALLBACK_PATH: &str = "/callback";
 /// Mode of a token file: the owner alone.
 const TOKEN_FILE_MODE: u32 = 0o600;
 
+/// How often a refresh asks again for the lock another process holds (for about one token request).
+const REFRESH_LOCK_POLL: Duration = Duration::from_millis(50);
+
 /// The `McpError::Connect`-level text of a server whose store holds no usable token; the CLI hint is part of
 /// it so every outlet (headless stderr, the REPL notice, `/tools`) says what to do.
 pub fn not_logged_in(name: &str) -> String {
     format!("not logged in: run iota mcp login {name}")
+}
+
+/// The text of a server whose stored refresh token the authorization server refused (`invalid_grant`). The
+/// answer does not say whether the token expired or was revoked, so neither does this.
+pub fn login_rejected(name: &str) -> String {
+    format!(
+        "the stored login was rejected by the server (expired or revoked) — run iota mcp login {name}"
+    )
 }
 
 // ---------------------------------------------------------------- the file
@@ -116,6 +131,9 @@ pub struct TokenStore {
     /// What a `save` from rmcp — which hands over the credentials alone — is written beside.
     url: String,
     metadata: Arc<std::sync::Mutex<Option<AuthorizationMetadata>>>,
+    /// Whether the server refused this store's refresh token. Kept here because rmcp turns the refusal into
+    /// "authorization required" before the transport sees it, which is also what a missing token is.
+    refresh_rejected: Arc<AtomicBool>,
 }
 
 impl TokenStore {
@@ -126,6 +144,7 @@ impl TokenStore {
             path,
             url: url.to_owned(),
             metadata: Arc::new(std::sync::Mutex::new(None)),
+            refresh_rejected: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -169,6 +188,34 @@ impl TokenStore {
             return LoginState::NotLoggedIn;
         };
         login_state(&file.credentials)
+    }
+
+    /// Whether a refresh through this store (or a clone of it) was refused as `invalid_grant`.
+    pub(crate) fn refresh_rejected(&self) -> bool {
+        self.refresh_rejected.load(Ordering::Relaxed)
+    }
+
+    /// The exclusive lock a refresh holds, released when the returned file is dropped. Its own file, never
+    /// removed: the token file is replaced by a rename on every save, and a lock on the old inode would hold
+    /// nobody back. Polled rather than waited for, so a caller that gives up (the connect deadline, an exit)
+    /// leaves no thread blocked behind it.
+    async fn lock_refresh(&self) -> std::io::Result<std::fs::File> {
+        let mut path = self.path.clone().into_os_string();
+        path.push(".lock");
+        let file = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)?;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    tokio::time::sleep(REFRESH_LOCK_POLL).await;
+                }
+                Err(std::fs::TryLockError::Error(e)) => return Err(e),
+            }
+        }
     }
 
     /// Remembers the metadata a later `save` from rmcp is written beside.
@@ -219,7 +266,7 @@ fn now_epoch_secs() -> u64 {
 }
 
 /// The desugared `#[async_trait]` shape rmcp declares the trait in (the crate that writes it for you is not
-/// a dependency of this one, and three methods do not justify it).
+/// a dependency of this one, and five methods do not justify it).
 type StoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, AuthError>> + Send + 'a>>;
 
 /// `credentials` with no empty scope in `granted_scopes`. A token response whose `scope` is `""` (Logto's,
@@ -280,6 +327,39 @@ impl CredentialStore for TokenStore {
         Box::pin(async move {
             TokenStore::clear(self)
                 .map_err(|e| AuthError::InternalError(format!("token store: {e}")))
+        })
+    }
+
+    fn on_refresh_token_rejected<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        _credentials: &'life1 StoredCredentials,
+    ) -> StoreFuture<'async_trait, ()>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(async move {
+            self.refresh_rejected.store(true, Ordering::Relaxed);
+            Ok(())
+        })
+    }
+
+    /// A refresh token is single-use where the server rotates it (Logto's: one presented twice revokes the
+    /// whole grant), and every iota process reads the same file. rmcp holds this across load, exchange and
+    /// save, so the next process loads the token this one saved.
+    fn acquire_refresh_guard<'life0, 'async_trait>(
+        &'life0 self,
+    ) -> StoreFuture<'async_trait, Option<CredentialRefreshGuard>>
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(async move {
+            self.lock_refresh()
+                .await
+                .map(|file| Some(CredentialRefreshGuard::new(file)))
+                .map_err(|e| AuthError::CredentialStoreError(format!("refresh lock: {e}")))
         })
     }
 }

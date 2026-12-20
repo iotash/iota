@@ -176,9 +176,13 @@ pub(crate) fn status_word(srv: &ServerStatus) -> String {
         }
         ServerState::Failed(_) => {
             let (summary, _) = srv.failure().unwrap_or_default();
-            match summary.strip_prefix("not logged in: ") {
-                Some(what) => format!("{}{}", yellow("needs login"), dim(&format!(": {what}"))),
-                None => format!("{}{}", red("failed"), dim(&format!(": {summary}"))),
+            if srv.login_required {
+                // "needs login" already says the first half of `not logged in: run …`; a rejected login's
+                // sentence stands whole.
+                let what = summary.strip_prefix("not logged in: ").unwrap_or(summary);
+                format!("{}{}", yellow("needs login"), dim(&format!(": {what}")))
+            } else {
+                format!("{}{}", red("failed"), dim(&format!(": {summary}")))
             }
         }
     }
@@ -767,14 +771,37 @@ pub(crate) mod tests {
                 ),
                 &[],
             ),
-            server(
-                "gh",
-                ServerState::Failed("not logged in: run iota mcp login gh".to_owned()),
-                &[],
-            ),
+            ServerStatus {
+                login_required: true,
+                ..server(
+                    "gh",
+                    ServerState::Failed(crate::mcp::auth::not_logged_in("gh")),
+                    &[],
+                )
+            },
             server("slow", ServerState::Connecting, &[]),
         ];
         (d, servers)
+    }
+
+    // X-40: a login the server rejected needs a login too, and says there was one.
+    #[test]
+    fn a_rejected_login_needs_a_login_and_says_why() {
+        let srv = ServerStatus {
+            login_required: true,
+            ..server(
+                "gh",
+                ServerState::Failed(crate::mcp::auth::login_rejected("gh")),
+                &[],
+            )
+        };
+        assert_eq!(
+            plain(&[super::status_word(&srv)]),
+            vec![
+                "needs login: the stored login was rejected by the server (expired or revoked) — run iota mcp \
+                 login gh"
+            ]
+        );
     }
 
     // X-79: the first level — `built in` first, one row per server in config order, its tool count and how

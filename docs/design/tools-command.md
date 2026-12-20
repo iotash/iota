@@ -52,7 +52,7 @@ Status: **已实现（2026-10-15，分支 `mcp-child-death`，已合并 `8535fd5
 | 正在连接 | `—` | `connecting…`（灰） |
 | 正在重连（之前有工具） | `N tools`（工具留着） | `reconnecting…`（灰） |
 | down（X-78） | `N tools`（工具留着） | `down`（红）+ `: <X-77 概要>` |
-| 等待登录 | `—` | `needs login`（黄）+ `: run iota mcp login <name>` |
+| 等待登录 | `—` | `needs login`（黄）+ `: run iota mcp login <name>`；已存的登录被服务器拒绝时是 `: the stored login was rejected by the server (expired or revoked) — run iota mcp login <name>` |
 | 失败 | `—` | `failed`（红）+ `: <X-77 概要>` |
 
 提示行（面板上方）：`<n> MCP server(s) · <m> tool(s) · Enter: open · Esc: close`。

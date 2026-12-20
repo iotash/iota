@@ -658,14 +658,20 @@ async fn probe(
 }
 
 /// `connected (N tools)`, `needs login: iota mcp login <name>` (an `auto` server the handshake found wants
-/// one — not a failure, a step not taken yet), or `failed: <first line of the error>`.
+/// one — not a failure, a step not taken yet), `needs login: the stored login was rejected …` (one whose
+/// login has run out), or `failed: <first line of the error>`.
 fn probe_label(status: &crate::mcp::ServerStatus) -> String {
-    match status.error() {
+    match status.failure() {
         None => format!("connected ({} tools)", status.tool_count),
-        Some(_) if status.auth == AuthMode::Auto && status.login_required => {
-            format!("needs login: iota mcp login {}", status.name)
+        Some((summary, _)) if status.auth == AuthMode::Auto && status.login_required => {
+            format!(
+                "needs login: {}",
+                summary
+                    .strip_prefix("not logged in: run ")
+                    .unwrap_or(summary)
+            )
         }
-        Some(err) => format!("failed: {}", err.split('\n').next().unwrap_or_default()),
+        Some((summary, _)) => format!("failed: {summary}"),
     }
 }
 

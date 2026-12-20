@@ -2677,6 +2677,13 @@ async fn mcp_failures_and_warnings_reach_the_transcript() {
     })
     .await
     .expect("send");
+    tx.send(McpEvent {
+        name: "nb".to_owned(),
+        error: Some(iota::mcp::auth::login_rejected("nb")),
+        warnings: Vec::new(),
+    })
+    .await
+    .expect("send");
     drop(tx);
     iota::repl::run(params).await.expect("exit");
 
@@ -2700,6 +2707,13 @@ async fn mcp_failures_and_warnings_reach_the_transcript() {
     assert!(
         !lines.iter().any(|l| l.contains("tcp connect error")),
         "only the first line of the error is shown: {lines:?}"
+    );
+    assert!(
+        lines.contains(
+            &"⚠ MCP nb: the stored login was rejected by the server (expired or revoked) — run iota mcp login nb"
+                .to_owned()
+        ),
+        "{lines:?}"
     );
     assert!(
         lines.contains(&"⚠ MCP gh: duplicate wire tool name mcp__gh__echo, skipping".to_owned()),

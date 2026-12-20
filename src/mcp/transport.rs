@@ -238,7 +238,7 @@ impl StderrCapture {
 /// Transport selection: url non-empty → must start `http://` / `https://` else `UnsupportedScheme(url)`, then
 /// by the entry's [`effective_auth`](ServerConfig::effective_auth) — `oauth`: [`connect_oauth`]; `none`:
 /// [`http_transport`] bare, every failure a `Connect`; `auto`: [`connect_oauth`] when a token file exists for
-/// the name (whatever it holds — a stale one is that path's own `NotLoggedIn`), else bare, where a 401/403 at
+/// the name (whatever it holds — a stale one is that path's own failure), else bare, where a 401/403 at
 /// the handshake ([`is_auth_required`]) is `NotLoggedIn(name)` — the server asked for a login nobody has done
 /// yet — and anything else `Connect`. Command non-empty → `spawn_stdio`; both empty → `MissingTarget`. A
 /// handshake failure is `Connect`, worded by [`explain::handshake`] (stdio: with the captured stderr, after a
@@ -311,8 +311,8 @@ fn has_token_file(server_cfg: &ServerConfig, opts: &ManagerOptions) -> bool {
 /// The HTTP branch of a server that logs in (`auth: oauth`, or `auto` with a token file): the transport's
 /// client is rmcp's `AuthClient` over the run's reqwest client and the store-backed manager
 /// (`mcp::auth::runtime_manager`), which puts the bearer token on every request and refreshes it when the
-/// server rejects it. No token in the store, or a handshake the server answers 401 after the refresh failed
-/// too, is `NotLoggedIn` — the one text that says what to do.
+/// server rejects it. No token in the store, or a handshake the server answers 401 with nothing to refresh
+/// the token with, is `NotLoggedIn`; one whose refresh token the server refused is `LoginRejected`.
 async fn connect_oauth(
     server_cfg: &ServerConfig,
     opts: &ManagerOptions,
@@ -327,7 +327,7 @@ async fn connect_oauth(
             .ok_or_else(|| McpError::NotLoggedIn(server_cfg.name.clone()))?;
     let manager = crate::mcp::auth::runtime_manager(
         opts.http.clone(),
-        store,
+        store.clone(),
         Some(server_cfg.client_secret.as_str()),
     )
     .await
@@ -345,6 +345,9 @@ async fn connect_oauth(
     let transport = StreamableHttpClientTransport::with_client(client, config);
     let running = match client_info(opts).serve(transport).await {
         Ok(running) => running,
+        Err(e) if is_auth_required(&e) && store.refresh_rejected() => {
+            return Err(McpError::LoginRejected(server_cfg.name.clone()));
+        }
         Err(e) if is_auth_required(&e) => {
             return Err(McpError::NotLoggedIn(server_cfg.name.clone()));
         }

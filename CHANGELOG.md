@@ -3,6 +3,25 @@
 All notable changes to iota are recorded here. The same notes, rendered, are at
 <https://iota.sh/changelog>.
 
+## Unreleased
+
+### Changed
+
+- **An MCP login the server rejects is no longer called "not logged
+  in".** When the stored login has expired or been revoked, iota now says
+  `the stored login was rejected by the server (expired or revoked) — run
+  iota mcp login <name>`, at startup, in `/tools`, in headless runs and in
+  `iota mcp list --probe`. `not logged in` is left for a server you have
+  not logged in to.
+
+### Fixed
+
+- **Several iota processes no longer spend the same MCP refresh token.**
+  Two processes refreshing one server's login at the same moment could
+  both present the same single-use token, and some servers answer that by
+  revoking the login. They now take turns, through a lock file beside the
+  token file (`~/.iota/mcp/auth/<name>.json.lock`).
+
 ## 0.16.1 - 2026-12-14
 
 ### Changed

@@ -117,6 +117,8 @@ pub struct TokenRequest {
     pub client_secret: Option<String>,
     /// The `scope` asked for, when any.
     pub scope: Option<String>,
+    /// The refresh token presented, when any.
+    pub refresh_token: Option<String>,
 }
 
 /// What the server has seen and issued.
@@ -551,6 +553,7 @@ fn token(req: &Request, _: &str, state: &Arc<Mutex<State>>) -> ResponseTemplate 
         client_id: presented_id.clone(),
         client_secret: presented_secret.clone(),
         scope: field("scope"),
+        refresh_token: field("refresh_token"),
     });
     // The client must be the one the mock knows, with its secret when it has one.
     if presented_id.as_deref() != Some(accepted_client_id(&guard).as_str()) {

@@ -231,13 +231,7 @@ async fn login_stores_connects_refreshes_and_logs_out() {
     m.close().await;
 
     // ---- the token ages past its lifetime: the next run refreshes before its first request.
-    let mut file = token_json(&store);
-    file["credentials"]["token_received_at"] = serde_json::json!(1_000_000);
-    std::fs::write(
-        store.path(),
-        serde_json::to_vec_pretty(&file).expect("json"),
-    )
-    .expect("write");
+    age(&store);
     let m = Manager::new(vec![oauth_server(&mock.mcp_url())], opts.clone());
     let statuses = m.connect_all(&CancellationToken::new()).await;
     assert!(
@@ -377,17 +371,69 @@ async fn a_refused_refresh_says_to_log_in_again() {
     m.close().await;
 }
 
-/// A token the server will neither accept nor refresh is "not logged in" too — the run does not stall on
-/// a challenge it cannot answer.
+/// The text of a stored login the server refused to refresh.
+const REJECTED: &str =
+    "the stored login was rejected by the server (expired or revoked) — run iota mcp login nb";
+
+/// Ages the stored access token past its lifetime, so the next run refreshes before its first request.
+fn age(store: &TokenStore) {
+    let mut file = token_json(store);
+    file["credentials"]["token_received_at"] = serde_json::json!(1_000_000);
+    std::fs::write(
+        store.path(),
+        serde_json::to_vec_pretty(&file).expect("json"),
+    )
+    .expect("write");
+}
+
+/// A refresh token the server refuses (`invalid_grant`) is a stored login that stopped working, not a login
+/// nobody has done — whether the refresh was the run's own (the access token had aged: the everyday case) or
+/// the answer to a 401.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_rejected_refresh_is_not_logged_in() {
+async fn a_rejected_refresh_says_the_stored_login_was_rejected() {
+    for aged in [true, false] {
+        let mock = oauth_mock::start(3600).await;
+        let (_dir, dirs) = temp_project(&[]);
+        let env = Env::fixed(&[]).with_dirs(dirs.clone());
+        let store = TokenStore::for_server(&dirs, "nb", &mock.mcp_url()).expect("a home");
+        login_via_redirect(&mock, &store).await;
+        if aged {
+            age(&store);
+        } else {
+            mock.invalidate_access("at-1");
+        }
+        mock.invalidate_refresh("rt-1");
+        let m = Manager::new(
+            vec![oauth_server(&mock.mcp_url())],
+            ManagerOptions::new(reqwest::Client::new(), env),
+        );
+        let statuses = m.connect_all(&CancellationToken::new()).await;
+        assert_eq!(statuses[0].error(), Some(REJECTED), "aged: {aged}");
+        assert!(statuses[0].login_required, "aged: {aged}");
+        assert_eq!(
+            mock.state().grants,
+            ["authorization_code", "refresh_token"],
+            "one refresh was attempted (aged: {aged})"
+        );
+        m.close().await;
+    }
+}
+
+/// A dead access token with no refresh token beside it was never refused a refresh: "not logged in".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dead_token_with_no_refresh_token_is_not_logged_in() {
     let mock = oauth_mock::start(3600).await;
     let (_dir, dirs) = temp_project(&[]);
     let env = Env::fixed(&[]).with_dirs(dirs.clone());
     let store = TokenStore::for_server(&dirs, "nb", &mock.mcp_url()).expect("a home");
     login_via_redirect(&mock, &store).await;
+    let mut file = token_json(&store);
+    file["credentials"]["token_response"]
+        .as_object_mut()
+        .expect("the token response")
+        .remove("refresh_token");
+    std::fs::write(store.path(), file.to_string()).expect("write");
     mock.invalidate_access("at-1");
-    mock.invalidate_refresh("rt-1");
     let m = Manager::new(
         vec![oauth_server(&mock.mcp_url())],
         ManagerOptions::new(reqwest::Client::new(), env),
@@ -397,12 +443,69 @@ async fn a_rejected_refresh_is_not_logged_in() {
         statuses[0].error(),
         Some("not logged in: run iota mcp login nb")
     );
-    assert_eq!(
-        mock.state().grants,
-        ["authorization_code", "refresh_token"],
-        "one refresh was attempted"
-    );
+    assert_eq!(mock.state().grants, ["authorization_code"]);
     m.close().await;
+}
+
+/// Two runs that share a token file refresh at once: each has its own store, as two processes do, and the
+/// mock takes a refresh token once. Without the guard both load `rt-1` before either answer is back.
+#[tokio::test]
+async fn concurrent_refreshes_never_present_a_refresh_token_twice() {
+    let mock = oauth_mock::start(3600).await;
+    let (_dir, dirs) = temp_project(&[]);
+    let store = || TokenStore::for_server(&dirs, "nb", &mock.mcp_url()).expect("a home");
+    login_via_redirect(&mock, &store()).await;
+    let manager = async || {
+        iota::mcp::auth::runtime_manager(reqwest::Client::new(), store(), None)
+            .await
+            .expect("the manager")
+            .expect("a stored login")
+    };
+    let (a, b) = (manager().await, manager().await);
+    let (first, second) = tokio::join!(a.refresh_token(), b.refresh_token());
+    first.expect("the first refresh");
+    second.expect("the second refresh");
+    let st = mock.state();
+    assert_eq!(
+        st.token_requests
+            .iter()
+            .filter_map(|r| r.refresh_token.as_deref())
+            .collect::<Vec<_>>(),
+        ["rt-1", "rt-2"],
+        "the second presents what the first saved"
+    );
+    assert_eq!(
+        token_json(&store())["credentials"]["token_response"]["refresh_token"],
+        "rt-3"
+    );
+}
+
+/// The refresh guard holds a second store back until it is dropped, and neither `load` nor `save` — which
+/// rmcp calls while holding it — waits for it.
+#[tokio::test]
+async fn the_refresh_guard_is_exclusive_and_released_on_drop() {
+    use rmcp::transport::auth::CredentialStore;
+
+    let mock = oauth_mock::start(3600).await;
+    let (_dir, dirs) = temp_project(&[]);
+    let store = || TokenStore::for_server(&dirs, "nb", &mock.mcp_url()).expect("a home");
+    let (a, b) = (store(), store());
+    login_via_redirect(&mock, &a).await;
+
+    let guard = a.acquire_refresh_guard().await.expect("lock");
+    assert!(guard.is_some(), "the store coordinates refreshes");
+    let blocked = tokio::time::timeout(Duration::from_millis(200), b.acquire_refresh_guard());
+    assert!(blocked.await.is_err(), "held by the other store");
+    let credentials = CredentialStore::load(&b)
+        .await
+        .expect("load")
+        .expect("some");
+    CredentialStore::save(&b, credentials).await.expect("save");
+    drop(guard);
+    tokio::time::timeout(Duration::from_secs(5), b.acquire_refresh_guard())
+        .await
+        .expect("released on drop")
+        .expect("lock");
 }
 
 /// `Manager::login` from a run — the in-session entry the config toolset is to call (no slash command does,

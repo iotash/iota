@@ -24,12 +24,16 @@ pub enum McpError {
     #[error("{0}")]
     ListTools(String),
     /// A server that wants a login nobody has done: an `auth: oauth` server with no usable token (none
-    /// stored, or one the server rejected and the store could not refresh), or an `auto` server whose bare
+    /// stored, or one the server rejected with no refresh token beside it), or an `auto` server whose bare
     /// handshake the server answered 401/403. The text carries the way back in (`iota mcp login <name>`) —
     /// the same single server degrades, nothing else in the run is touched (brain page
     /// `mcp-graceful-degradation`).
     #[error("{}", crate::mcp::auth::not_logged_in(.0))]
     NotLoggedIn(String),
+    /// A server whose stored login no longer works: the authorization server refused the refresh token
+    /// (`invalid_grant`). Degrades like `NotLoggedIn`, in words that do not deny the login was ever there.
+    #[error("{}", crate::mcp::auth::login_rejected(.0))]
+    LoginRejected(String),
     /// The per-server connect deadline elapsed: `crate::mcp::explain::timeout`'s sentence, the deadline in
     /// words (`30 seconds`, `300 ms`).
     #[error("{0}")]

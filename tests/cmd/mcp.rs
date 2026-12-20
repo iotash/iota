@@ -845,6 +845,7 @@ async fn mcp_login_logout_through_the_cli() {
     assert_eq!(mock.state().bearers.last(), Some(&Some("at-1".to_owned())));
 
     // Logout: revoked, forgotten.
+    let token = fs::read(&token_file).unwrap();
     assert_eq!(
         ok(&mcp(cwd, &home, &["logout", "nb"])),
         format!("Logged out of nb (forgot {})\n", token_file.display())
@@ -870,14 +871,17 @@ async fn mcp_login_logout_through_the_cli() {
         .stdin(Stdio::null())
         .args(["config", "trust"]);
     assert!(trust.output().expect("trust").status.success());
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_iota"));
-    cleared_env(&mut cmd, &home)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .args(["-m", "hi"]);
-    let o = tokio::task::spawn_blocking(move || cmd.output().expect("run"))
-        .await
-        .expect("join");
+    let headless = async || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_iota"));
+        cleared_env(&mut cmd, &home)
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .args(["-m", "hi"]);
+        tokio::task::spawn_blocking(move || cmd.output().expect("run"))
+            .await
+            .expect("join")
+    };
+    let o = headless().await;
     assert_eq!(o.status.code(), Some(0), "stderr: {}", err(&o));
     assert_eq!(
         err(&o),
@@ -895,6 +899,21 @@ async fn mcp_login_logout_through_the_cli() {
     assert_eq!(
         rows[0]["probe"],
         serde_json::json!({"state": "failed", "tools": [], "error": "not logged in: run iota mcp login nb"})
+    );
+
+    // The same file back, its tokens dead at the server: a login there was, and every outlet says so (X-40).
+    let rejected =
+        "the stored login was rejected by the server (expired or revoked) — run iota mcp login nb";
+    fs::write(&token_file, token).unwrap();
+    mock.invalidate_access("at-1");
+    mock.invalidate_refresh("rt-1");
+    let o = headless().await;
+    assert_eq!(o.status.code(), Some(0), "stderr: {}", err(&o));
+    assert_eq!(err(&o), format!("Warning: mcp server nb: {rejected}\n"));
+    let text = ok(&mcp(cwd, &home, &["list", "--probe"]));
+    assert!(
+        text.contains(&format!("needs login: {rejected}\n")),
+        "{text}"
     );
 }
 
