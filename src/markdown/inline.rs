@@ -101,15 +101,7 @@ pub(crate) fn render_inline(line: &str, base: Style, styled: bool, color: bool) 
 
     while i < runes.len() {
         // Link: [text](url) → styled text, brackets hidden, URL dimmed.
-        if runes[i] == '['
-            && let Some(text_end) = find_close_unescaped(&runes, i + 1, ']')
-            && text_end > i + 1
-            && text_end + 1 < runes.len()
-            && runes[text_end + 1] == '('
-            && let Some(url_end) = find_close_unescaped(&runes, text_end + 2, ')')
-        {
-            let text: String = runes[i + 1..text_end].iter().collect();
-            let url = unescape(&runes[text_end + 2..url_end]);
+        if let Some(Link { text, url, end }) = find_link(&runes, i) {
             flush(&mut out, &mut plain, base, styled, color);
             out.push_str(&hyperlink(
                 &url,
@@ -117,7 +109,7 @@ pub(crate) fn render_inline(line: &str, base: Style, styled: bool, color: bool) 
                 color,
             ));
             out.push_str(&base.faint().render(&format!(" ({url})"), color));
-            i = url_end + 1;
+            i = end;
             continue;
         }
 
@@ -406,6 +398,72 @@ fn unescape(runes: &[char]) -> String {
         }
     }
     out
+}
+
+/// An inline link as written, read by [`find_link`].
+struct Link {
+    /// The text's markdown source.
+    text: String,
+    /// The address, unescaped — the one value the hyperlink, the shown URL and a click all use.
+    url: String,
+    /// The index just past the closing `)`.
+    end: usize,
+}
+
+/// An inline link `[text](address)` or `[text](address "title")` opening at `start`. Parentheses in
+/// the address are part of it while they balance (an escaped one does not count), and one that never
+/// balances is no link; a title — `"…"`, `'…'` or `(…)` after a space, last before the `)` — is
+/// dropped (`CommonMark` §6.3).
+fn find_link(runes: &[char], start: usize) -> Option<Link> {
+    if runes[start] != '[' {
+        return None;
+    }
+    let text_end = find_close_unescaped(runes, start + 1, ']')?;
+    if text_end == start + 1 || runes.get(text_end + 1) != Some(&'(') {
+        return None;
+    }
+    let from = text_end + 2;
+    let link = |to: usize, end: usize| Link {
+        text: runes[start + 1..text_end].iter().collect(),
+        url: unescape(&runes[from..to]),
+        end,
+    };
+    let mut depth = 0;
+    let mut i = from;
+    while i < runes.len() {
+        if escaped_at(runes, i).is_some() {
+            i += 2;
+            continue;
+        }
+        match runes[i] {
+            '(' => depth += 1,
+            ')' if depth == 0 => return Some(link(i, i + 1)),
+            ')' => depth -= 1,
+            c if depth == 0 && c.is_whitespace() => {
+                if let Some(end) = find_title(runes, i) {
+                    return Some(link(i, end));
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The title and the `)` that end a link whose address ended at the space `start`: the index just
+/// past the `)`.
+fn find_title(runes: &[char], start: usize) -> Option<usize> {
+    let skip_spaces = |from: usize| (from..runes.len()).find(|&i| !runes[i].is_whitespace());
+    let open = skip_spaces(start)?;
+    let delim = match runes[open] {
+        c @ ('"' | '\'') => c,
+        '(' => ')',
+        _ => return None,
+    };
+    let close = find_close_unescaped(runes, open + 1, delim)?;
+    let end = skip_spaces(close + 1)?;
+    (runes[end] == ')').then_some(end + 1)
 }
 
 /// A `CommonMark` URI autolink (§6.5) opening at `start`: `<`, a scheme (a letter, then 1–31

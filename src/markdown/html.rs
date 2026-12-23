@@ -393,6 +393,11 @@ mod tests {
             markdown_to_html(r"[l\]x](http://a\_b)"),
             "<p><a href=\"http://a_b\">l]x</a></p>\n"
         );
+        // …and the address of a link: balanced parentheses in, a title out.
+        assert_eq!(
+            markdown_to_html(r#"[x](http://a/b_(c) "title") [x](http://a/(b)"#),
+            "<p><a href=\"http://a/b_(c)\" title=\"title\">x</a> [x](http://a/(b)</p>\n"
+        );
     }
 
     // Go: chat/export_test.go:144 — a resolvable fence gets chroma's wrapper

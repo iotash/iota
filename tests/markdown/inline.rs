@@ -271,3 +271,60 @@ fn backslash_escapes_follow_commonmark() {
     // An escaped backtick opens no code span (no cyan).
     assert!(!render_md_raw(r"\`x\`").contains("\x1b[36m"));
 }
+
+// The address of a link is what CommonMark reads: parentheses that balance are part of it, a title is
+// not. The hyperlink (what a click opens) and the shown URL are the one value.
+#[test]
+fn a_links_address_keeps_balanced_parentheses_and_drops_the_title() {
+    let rust = "https://en.wikipedia.org/wiki/Rust_(language)";
+    for (input, text, url) in [
+        (
+            "[Rust](https://en.wikipedia.org/wiki/Rust_(language))",
+            "Rust",
+            rust,
+        ),
+        (
+            "([Rust](https://en.wikipedia.org/wiki/Rust_(language)))",
+            "Rust",
+            rust,
+        ),
+        ("[x](http://a/f(g(h))i)", "x", "http://a/f(g(h))i"),
+        (r"[x](http://a/\(b)", "x", "http://a/(b"),
+        (r#"[text](https://a.com "title")"#, "text", "https://a.com"),
+        ("[text](https://a.com 'title')", "text", "https://a.com"),
+        ("[text](https://a.com (title))", "text", "https://a.com"),
+        (
+            r#"[text](https://a.com   "a :) \" b" )"#,
+            "text",
+            "https://a.com",
+        ),
+        (
+            r#"[text](https://a.com/b_(c) "title")"#,
+            "text",
+            "https://a.com/b_(c)",
+        ),
+        // Not a title: nothing closes it, or it is not last.
+        (r#"[x](my "best" file.md)"#, "x", r#"my "best" file.md"#),
+        ("[x](my file.md)", "x", "my file.md"),
+    ] {
+        let raw = render_md_raw(input);
+        assert!(
+            raw.contains(&format!("\x1b]8;;{url}\x1b\\")),
+            "{input:?}: {raw:?}"
+        );
+        let shown = visible(&raw);
+        assert!(
+            shown.contains(&format!("{text} ({url})")),
+            "{input:?}: {shown:?}"
+        );
+    }
+    // Two links on a line stay two, and an address that never balances is no link.
+    assert_eq!(
+        one_line(&render_md("[a](http://a/(b)) and [c](http://c)")),
+        "a (http://a/(b)) and c (http://c)"
+    );
+    let open = "[x](http://a/(b";
+    assert_eq!(one_line(&render_md(open)), open);
+    let open = "[x](http://a/(b)";
+    assert_eq!(one_line(&render_md(open)), open);
+}

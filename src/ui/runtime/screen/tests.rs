@@ -2171,6 +2171,38 @@ fn a_clicked_link_waits_for_a_second_press() {
     assert!(s.take_due(due).is_empty(), "a double-click opens nothing");
 }
 
+/// The rows the markdown renderer writes for `src`.
+fn markdown_rows(src: &str) -> Vec<String> {
+    let out = SharedBuf::default();
+    let mut w = crate::markdown::new_writer_to(Box::new(out.clone()), 80);
+    w.write(src.as_bytes());
+    w.flush();
+    let text = String::from_utf8(out.bytes()).unwrap();
+    text.lines().map(str::to_owned).collect()
+}
+
+/// What a click opens and a right-click copies is the address the renderer read: balanced
+/// parentheses are part of it, a title is not.
+#[test]
+fn a_click_and_a_right_click_take_the_address_the_renderer_read() {
+    for (src, url) in [
+        (
+            "[Rust](https://en.wikipedia.org/wiki/Rust_(language))",
+            "https://en.wikipedia.org/wiki/Rust_(language)",
+        ),
+        (r#"[text](https://a.com "title")"#, "https://a.com"),
+    ] {
+        let (mut s, buf) = mouse_screen(80, 12);
+        s.push(rows_of(&markdown_rows(src)));
+        drawn(&mut s, &buf);
+        assert_eq!(s.link_at(1, 0).as_deref(), Some(url), "{src}");
+        let due = Instant::now();
+        click_at(&mut s, 1, 1, Some(due));
+        let opened = s.take_due(due);
+        assert_eq!(opened.iter().map(|u| &**u).collect::<Vec<_>>(), [url]);
+    }
+}
+
 /// Both gestures are for web and mail links; a file's still has its OSC 8. Off a link a right-click
 /// copies nothing.
 #[test]

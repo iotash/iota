@@ -20,6 +20,10 @@ All notable changes to iota are recorded here. The same notes, rendered, are at
 
 ### Fixed
 
+- **A link goes where it was written to go.** An address with parentheses,
+  such as `https://en.wikipedia.org/wiki/Rust_(language)`, is read whole
+  instead of being cut at the first `)`, and a title
+  (`[text](https://a.com "title")`) is no longer part of the address.
 - **A long link in a table cell or a quote no longer runs on.** Where the
   link wrapped, its hyperlink covered the padding, the borders and the
   neighbouring cells too, in what iota writes to the scrollback.
