@@ -449,3 +449,51 @@ pub(crate) fn await_report(path: &std::path::Path, within: Duration) -> Option<S
         thread::sleep(Duration::from_millis(20));
     }
 }
+
+/// The URL each cell of a `cols`×`rows` terminal is linked to (OSC 8) after `bytes`, by row: `bytes`
+/// replayed with every character standing for the link it was written under, so what moves, clears
+/// or overwrites a cell does the same to its link.
+pub(crate) fn linked_cells(bytes: &[u8], cols: u16, rows: u16) -> Vec<Vec<Option<String>>> {
+    use crate::text::ansi::{escape_len_at, link_url};
+    let text = String::from_utf8_lossy(bytes);
+    // Private-use characters are one column wide, CJK extension B two; the first is "no link".
+    let stand_in = |url: usize, width: usize| {
+        let base = if width == 2 { 0x2_0000 } else { 0xE000 };
+        char::from_u32(base + u32::try_from(url).expect("few links")).expect("a character")
+    };
+    let mut urls = vec![String::new()];
+    let mut link = 0;
+    let mut out = String::new();
+    let mut i = 0;
+    while let Some(c) = text[i..].chars().next() {
+        let n = escape_len_at(text.as_bytes(), i);
+        let seq = &text[i..i + n.max(c.len_utf8())];
+        i += seq.len();
+        if let Some(url) = link_url(seq) {
+            link = urls.iter().position(|u| u == url).unwrap_or(urls.len());
+            if link == urls.len() {
+                urls.push(url.to_owned());
+            }
+        } else if n > 0 || c.is_control() {
+            out.push_str(seq);
+        } else if let w @ 1.. = crate::text::width::rune_width(c) {
+            out.push(stand_in(link, w));
+        }
+    }
+    let mut term = vt100::Parser::new(rows, cols, 0);
+    term.process(out.as_bytes());
+    let cell = |row, col: u16| {
+        let at = term.screen().cell(row, col).expect("a cell");
+        let lead = if at.is_wide_continuation() {
+            col - 1
+        } else {
+            col
+        };
+        let c = term.screen().cell(row, lead)?.contents().chars().next()?;
+        let i = u32::from(c) & 0x0FFF;
+        (i > 0).then(|| urls[i as usize].clone())
+    };
+    (0..rows)
+        .map(|row| (0..cols).map(|col| cell(row, col)).collect())
+        .collect()
+}

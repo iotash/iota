@@ -508,7 +508,7 @@ mod tests {
         use crate::ui::render::spans::ansi_to_spans_with;
         use ratatui::style::{Color, Modifier};
         let row = &texts(UserBlock::new("hi", None).lines(20))[0];
-        let line = ansi_to_spans_with(row, true);
+        let line = ansi_to_spans_with(row, true).line;
         let spans: Vec<_> = line
             .spans
             .iter()

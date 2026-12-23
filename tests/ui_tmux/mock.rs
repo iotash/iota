@@ -23,6 +23,7 @@
 //! | `grow N hold@K:TAG thold@J:TAG2` | [`grow_line`]: an `N`-line fenced code block, then an `N`-row table, one line per delta — held after code line `K` and after table row `J` until each tag is released |
 //! | `emoji`       | [`EMOJI`]: a table whose cells carry emoji, flag sequences and VS16 characters |
 //! | `lists`       | [`LISTS`]: a loose bullet list with a long item and a nested one, framed by markers |
+//! | `links`       | [`LINKS`]: a web link, a CJK one long enough to wrap at 60 columns, a `file:` one |
 //! | `relayout`    | [`RELAYOUT`]: the owner's five elements, each wide enough to need a new layout at 60 columns and room to spread at 160 |
 //! | `run:<cmd>`   | ONE `shell` tool call, `{"command": <cmd>, "background": true}`, `finish_reason: tool_calls` |
 //! | `runfg:<cmd>` | the same call in the foreground (no `background` key)          |
@@ -175,6 +176,10 @@ const RELAYOUT: &str = "RELAYOUTSTART\n\n| name | what it does |\n|---|---|\n| r
 /// The `lists` document (copy-joins round 3, scenario 61): a LOOSE bullet list — a spacer row
 /// between its items — whose second item wraps at 60 columns and holds a nested item.
 const LISTS: &str = "LISTSTART\n\n- alpha\n\n- beta has text long enough to wrap at sixty columns and keep going\n  - nested gamma\n\n- delta\n\nLISTEND\n";
+
+/// The `links` document (scenario 65): a web link whose URL a shell would cut at its `&`, a link of
+/// wide characters that wraps at 60 columns, and one the mouse leaves alone.
+const LINKS: &str = "LINKSTART\n\nSee [the docs](https://example.com/docs?a=1&b=2) now.\n\n[这个链接的文字很长所以它会在一行的末尾折断然后再到下一行去继续](https://example.com/cjk)\n\n[notes](file:///tmp/notes.txt)\n\nLINKEND\n";
 
 /// The `emoji` document: a table whose cells carry a plain emoji, a flag sequence (two regional
 /// indicators), a VS16 character (a text-presentation base plus U+FE0F) and a skin-tone modifier —
@@ -497,6 +502,8 @@ fn stream_reply(sock: &mut TcpStream, prompt: &str, after_tool: bool) -> std::io
         content(sock, EMOJI)?;
     } else if prompt.starts_with("lists") {
         content(sock, LISTS)?;
+    } else if prompt.starts_with("links") {
+        content(sock, LINKS)?;
     } else if prompt.starts_with("relayout") {
         for chunk in chunks(RELAYOUT, 40) {
             content(sock, &chunk)?;

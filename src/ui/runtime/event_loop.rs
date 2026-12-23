@@ -342,6 +342,8 @@ pub(crate) struct Model {
     /// Whether a copy's programs are still running (the poll deadline stays short for their
     /// outcome).
     pub(crate) copy_pending: bool,
+    /// When the next clicked link is opened (`Term::next_due`).
+    pub(crate) open_due: Option<Instant>,
     /// A program to lend the terminal to (`UiMsg::Exec`), run after this iteration's frame.
     pub(crate) exec: Option<Exec>,
     /// The parked edit waiter (`UiMsg::EditReq`): Ctrl+G hands it the draft.
@@ -467,6 +469,7 @@ impl Model {
             copied: None,
             native: "Shift",
             copy_pending: false,
+            open_due: None,
             exec: None,
             edit_waiter: None,
             editing: None,
@@ -512,6 +515,10 @@ impl Model {
         if self.copy_pending {
             d = d.min(COPY_POLL);
         }
+        if let Some(at) = self.open_due {
+            let next = at.saturating_duration_since(now);
+            d = d.min(next.max(Duration::from_millis(1)));
+        }
         if let Some((_, at)) = &self.copied {
             let next = mouse::COPIED_SHOWN.saturating_sub(now.saturating_duration_since(*at));
             d = d.min(next.max(Duration::from_millis(1)));
@@ -522,8 +529,10 @@ impl Model {
     /// What a copy became, for the notice row: done, naming the ways it went (`pbcopy + OSC 52`
     /// — which clipboard has it is the user's to know: a tool's is this machine's, which may not
     /// be the one they sit at) and saying when the terminal's sequence was left out as too large
-    /// (`pbcopy; too large for OSC 52`), or too large for OSC 52 with no tool to take it.
-    pub(crate) fn copy_done(&mut self, c: Copied) {
+    /// (`pbcopy; too large for OSC 52`), or too large for OSC 52 with no tool to take it. A copied
+    /// `link` is named by its URL instead: where it points is what the reader wants to see (the
+    /// notice row cuts one that is too long).
+    pub(crate) fn copy_done(&mut self, c: Copied, link: Option<String>) {
         let n = |chars: usize| {
             let what = if chars == 1 {
                 "character"
@@ -532,12 +541,16 @@ impl Model {
             };
             format!("{chars} {what}")
         };
-        let text = match c {
-            Copied::Done {
-                chars,
-                ways,
-                osc_too_large,
-            } => format!(
+        let text = match (c, link) {
+            (Copied::Done { .. }, Some(url)) => format!("copied {url}"),
+            (
+                Copied::Done {
+                    chars,
+                    ways,
+                    osc_too_large,
+                },
+                None,
+            ) => format!(
                 "copied {} ({}{}) · {}+drag selects in the terminal",
                 n(chars),
                 ways.join(" + "),
@@ -548,7 +561,7 @@ impl Model {
                 },
                 self.native
             ),
-            Copied::TooLarge { chars } => {
+            (Copied::TooLarge { chars }, _) => {
                 format!("not copied: {} is too large — use Ctrl+O", n(chars))
             }
         };
@@ -1491,9 +1504,9 @@ pub(crate) fn run_loop<W: Write, E: EventSource>(
         // A copy whose programs were running: their outcome is the notice row's to say.
         if !resizing
             && term.copy_pending()
-            && let Some(c) = term.copy_selection()?
+            && let Some((c, link)) = term.copy_selection()?
         {
-            m.copy_done(c);
+            m.copy_done(c, link);
         }
         // The committed rows join the conversation the frame below shows.
         if !resizing {
@@ -1509,8 +1522,8 @@ pub(crate) fn run_loop<W: Write, E: EventSource>(
             for op in std::mem::take(&mut m.view_ops) {
                 term.view(op)?;
             }
-            if let Some(c) = term.copy_selection()? {
-                m.copy_done(c);
+            if let Some((c, link)) = term.copy_selection()? {
+                m.copy_done(c, link);
             }
             // The running call's widget is the conversation's tail block (fullscreen-tui.md §尾块):
             // under the rows committed above, laid out by the draw below.
@@ -1535,7 +1548,13 @@ pub(crate) fn run_loop<W: Write, E: EventSource>(
             m.copy_pending = term.copy_pending();
             m.dirty = false;
         }
+        // The links clicked, once no second press can make the click a double-click's: the events
+        // of this iteration were read and applied above, so one that came in time took it back.
         if !resizing {
+            if let Some(failed) = term.open_due(Instant::now()) {
+                m.flash(failed);
+            }
+            m.open_due = term.next_due();
             term.end_batch()?;
         }
         // Job control: the terminal goes back to the shell and the process stops; `fg` comes back

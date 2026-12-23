@@ -1933,3 +1933,267 @@ fn a_loose_items_second_paragraph_lights_the_indent_it_writes() {
     );
     assert!(lit[3].is_empty(), "the spacer row");
 }
+
+// --- hyperlinks: OSC 8 around their cells, and the mouse on them --------------------------------
+
+use std::time::{Duration, Instant};
+
+use crate::markdown::hyperlink;
+use crate::ui::testutil::linked_cells;
+
+const DOCS: &str = "https://example.com/docs";
+
+/// Each row's links as drawn, `"3-6 url"` by inclusive columns — checked cell by cell against what
+/// the screen itself hit-tests.
+fn links_on(s: &Screen<SharedBuf>, buf: &SharedBuf) -> Vec<Vec<String>> {
+    let Size { width, height } = s.size();
+    let cells = linked_cells(&buf.bytes(), width, height);
+    let mut out = Vec::new();
+    for (y, row) in cells.iter().enumerate() {
+        let mut runs: Vec<(usize, usize, &str)> = Vec::new();
+        for (x, url) in row.iter().enumerate() {
+            let known = s
+                .term
+                .backend()
+                .links
+                .at(u16::try_from(x).unwrap(), u16::try_from(y).unwrap());
+            assert_eq!(url.as_deref(), known.map(|u| &**u), "cell ({x}, {y})");
+            let Some(url) = url else { continue };
+            match runs.last_mut() {
+                Some((_, to, u)) if *to + 1 == x && u == url => *to = x,
+                _ => runs.push((x, x, url)),
+            }
+        }
+        out.push(
+            runs.iter()
+                .map(|(a, b, u)| format!("{a}-{b} {u}"))
+                .collect(),
+        );
+    }
+    out
+}
+
+/// The bytes a draw of `s` adds.
+fn drawn(s: &mut Screen<SharedBuf>, buf: &SharedBuf) -> String {
+    let mark = buf.bytes().len();
+    let w = usize::from(s.size().width);
+    s.draw_frame(&frame(w), None).unwrap();
+    String::from_utf8_lossy(&buf.bytes()[mark..]).into_owned()
+}
+
+/// A link is opened once before its cells and closed after them, whatever styles its text has; a
+/// frame without one writes no OSC 8 at all.
+#[test]
+fn a_link_is_written_as_one_osc_8_around_its_cells() {
+    let (mut s, buf) = screen(40, 12);
+    let first = drawn(&mut s, &buf);
+    assert!(!first.contains("\x1b]8;"), "{first:?}");
+    let link = hyperlink(DOCS, "a \x1b[1mb\x1b[0m", true);
+    s.push(rows_of(&[format!("see {link} now")]));
+    let out = drawn(&mut s, &buf);
+    assert_eq!(
+        out.matches(&format!("\x1b]8;;{DOCS}\x1b\\")).count(),
+        1,
+        "{out:?}"
+    );
+    assert_eq!(out.matches("\x1b]8;;\x1b\\").count(), 1, "{out:?}");
+    assert_eq!(links_on(&s, &buf)[0], [format!("4-6 {DOCS}")]);
+    assert_eq!(grid(&replay(&buf, 12, 40))[0], "see a b now");
+}
+
+/// Wide characters: a link covers both columns of each, also where the wrap leaves the last column
+/// of a row empty; its continuation rows are links on their own — after a scroll that puts the
+/// first of them off the screen, and wrapped anew at another width.
+#[test]
+fn a_wrapped_link_of_wide_characters_covers_every_row() {
+    let (mut s, buf) = screen(11, 12);
+    let link = hyperlink(DOCS, "中文链接一二三四", true);
+    s.push(rows_of(&[format!("ab {link} z")]));
+    s.push(rows_of(&rows(6)));
+    drawn(&mut s, &buf);
+    // Eight visible rows, all in use.
+    let g = grid(&replay(&buf, 12, 11));
+    assert_eq!(&g[..2], ["ab 中文链接", "一二三四 z"], "{g:#?}");
+    let l = links_on(&s, &buf);
+    assert_eq!(l[0], [format!("3-10 {DOCS}")]);
+    assert_eq!(l[1], [format!("0-7 {DOCS}")]);
+    assert!(l[2..].iter().all(Vec::is_empty), "{l:#?}");
+
+    // The frame after a link's first may write its cells once more.
+    drawn(&mut s, &buf);
+    s.push(rows_of(&rows(1)));
+    let out = drawn(&mut s, &buf);
+    assert!(out.contains("\x1b[1S"), "one scroll of the region: {out:?}");
+    assert!(
+        !out.contains(DOCS),
+        "the link moved with its cells: {out:?}"
+    );
+    let l = links_on(&s, &buf);
+    assert_eq!(l[0], [format!("0-7 {DOCS}")], "the continuation alone");
+    assert!(l[1..].iter().all(Vec::is_empty), "{l:#?}");
+
+    s.view(ViewOp::HalfUp).unwrap();
+    drawn(&mut s, &buf);
+    assert_eq!(links_on(&s, &buf)[0], [format!("3-10 {DOCS}")]);
+
+    s.resize(Size::new(10, 16));
+    // The emulator's own resize is not under test: what it shows is what comes after.
+    let resized = SharedBuf::default();
+    let out = drawn(&mut s, &buf);
+    std::io::Write::write_all(&mut resized.clone(), out.as_bytes()).unwrap();
+    let l = links_on(&s, &resized);
+    assert_eq!(
+        l[0],
+        [format!("3-8 {DOCS}")],
+        "a wide character does not fit in column 9"
+    );
+    assert_eq!(l[1], [format!("0-9 {DOCS}")]);
+}
+
+/// A redraw of a part of a link opens and closes it around that part; one that takes the link
+/// away, or puts another under the same text, rewrites the cells although their text is the same —
+/// a wide character's second column and an unstyled blank among them.
+#[test]
+fn a_partial_redraw_keeps_links_right_and_leaves_none_behind() {
+    let (mut s, buf) = screen(40, 12);
+    let tail = |s: &mut Screen<SharedBuf>, text: String| {
+        s.set_tail(Some(crate::ui::block::Block::Row(text)));
+    };
+    let other = "https://example.com/other";
+    tail(&mut s, hyperlink(DOCS, "step 1 中 done", true));
+    drawn(&mut s, &buf);
+    tail(&mut s, hyperlink(DOCS, "step 2 中 done", true));
+    let out = drawn(&mut s, &buf);
+    assert_eq!(links_on(&s, &buf)[0], [format!("0-13 {DOCS}")]);
+    // The second frame of a link may write its cells once more; the third writes what changed.
+    tail(&mut s, hyperlink(DOCS, "step 3 中 done", true));
+    let third = drawn(&mut s, &buf);
+    assert!(
+        third.contains(&format!("\x1b]8;;{DOCS}\x1b\\")),
+        "{third:?}"
+    );
+    assert!(!third.contains("done"), "only the digit: {out:?} {third:?}");
+    assert_eq!(links_on(&s, &buf)[0], [format!("0-13 {DOCS}")]);
+
+    tail(&mut s, hyperlink(other, "step 3 中 done", true));
+    drawn(&mut s, &buf);
+    assert_eq!(
+        links_on(&s, &buf)[0],
+        [format!("0-13 {other}")],
+        "another link"
+    );
+    tail(
+        &mut s,
+        format!("step {} x  done", hyperlink(other, "3", true)),
+    );
+    drawn(&mut s, &buf);
+    assert_eq!(links_on(&s, &buf)[0], [format!("5-5 {other}")]);
+    tail(&mut s, "step 3 x  done".to_owned());
+    drawn(&mut s, &buf);
+    assert!(links_on(&s, &buf).iter().all(Vec::is_empty));
+    assert_eq!(grid(&replay(&buf, 12, 40))[0], "step 3 x  done");
+    drawn(&mut s, &buf);
+    let quiet = drawn(&mut s, &buf);
+    assert!(!quiet.contains("step"), "settled: {quiet:?}");
+}
+
+/// The frame drawn over a link hides it, for the terminal and for the mouse; the write-out and the
+/// way back repaint it.
+#[test]
+fn a_covered_link_is_gone_and_comes_back_with_its_row() {
+    let (mut s, buf) = screen(40, 12);
+    let mut lines = rows(7);
+    lines.push(hyperlink(DOCS, "docs", true));
+    s.push(rows_of(&lines));
+    drawn(&mut s, &buf);
+    assert_eq!(links_on(&s, &buf)[7], [format!("0-3 {DOCS}")]);
+    s.draw_frame(&floating(40, 2), None).unwrap();
+    assert!(links_on(&s, &buf).iter().all(Vec::is_empty));
+    drawn(&mut s, &buf);
+    assert_eq!(links_on(&s, &buf)[7], [format!("0-3 {DOCS}")]);
+    s.view(ViewOp::Dump).unwrap();
+    s.view(ViewOp::Return).unwrap();
+    let out = drawn(&mut s, &buf);
+    assert_eq!(out.matches(DOCS).count(), 1, "{out:?}");
+    assert_eq!(links_on(&s, &buf)[7], [format!("0-3 {DOCS}")]);
+}
+
+/// A press and its release on screen row 0, as the mouse routes a plain click.
+fn click_at(s: &mut Screen<SharedBuf>, col: u16, clicks: u8, due: Option<Instant>) {
+    let row = 0;
+    select(s, SelectOp::Press { col, row, clicks });
+    select(s, SelectOp::Release);
+    if let Some(due) = due {
+        s.view(ViewOp::Click { col, row, due }).unwrap();
+    }
+}
+
+/// A click's link is due when it was told to be and not before; a second press on the cell takes
+/// it back, even after new output moved the text away from under it; one on another link does not.
+#[test]
+fn a_clicked_link_waits_for_a_second_press() {
+    let (mut s, buf) = mouse_screen(40, 12);
+    let other = "mailto:a@example.com";
+    let (a, b) = (
+        hyperlink(DOCS, "docs", true),
+        hyperlink(other, "mail", true),
+    );
+    s.push(rows_of(&[format!("{a} {b}")]));
+    s.push(rows_of(&rows(7)));
+    drawn(&mut s, &buf);
+    let now = Instant::now();
+    let due = now + Duration::from_millis(500);
+    let urls = |v: Vec<std::sync::Arc<str>>| v.iter().map(ToString::to_string).collect::<Vec<_>>();
+
+    click_at(&mut s, 1, 1, Some(due));
+    assert_eq!(s.next_due(), Some(due));
+    assert!(s.take_due(now).is_empty(), "not yet");
+    assert_eq!(urls(s.take_due(due)), [DOCS]);
+    assert_eq!(
+        (s.next_due(), s.take_copied()),
+        (None, None),
+        "once, and nothing copied"
+    );
+
+    click_at(&mut s, 1, 1, Some(due));
+    click_at(&mut s, 2, 1, Some(due));
+    click_at(&mut s, 6, 1, Some(due));
+    assert_eq!(
+        urls(s.take_due(due)),
+        [DOCS, other],
+        "a link twice is one opening"
+    );
+
+    click_at(&mut s, 1, 1, Some(due));
+    s.push(rows_of(&rows(3)));
+    drawn(&mut s, &buf);
+    click_at(&mut s, 1, 2, None);
+    assert!(s.take_due(due).is_empty(), "a double-click opens nothing");
+}
+
+/// Both gestures are for web and mail links; a file's still has its OSC 8. Off a link a right-click
+/// copies nothing.
+#[test]
+fn only_web_links_take_a_click_or_a_right_click() {
+    let (mut s, buf) = mouse_screen(40, 12);
+    let file = hyperlink("file:///tmp/a.png", "a.png", true);
+    s.push(rows_of(&[format!(
+        "{file} {}",
+        hyperlink(DOCS, "docs", true)
+    )]));
+    drawn(&mut s, &buf);
+    assert_eq!(
+        links_on(&s, &buf)[0],
+        ["0-4 file:///tmp/a.png".to_owned(), format!("6-9 {DOCS}")]
+    );
+    let now = Instant::now();
+    for col in [2, 5, 20] {
+        click_at(&mut s, col, 1, Some(now));
+        assert!(s.take_due(now).is_empty(), "column {col}");
+        s.view(ViewOp::CopyLink { col, row: 0 }).unwrap();
+        assert_eq!(s.take_copied(), None, "column {col}");
+    }
+    s.view(ViewOp::CopyLink { col: 9, row: 0 }).unwrap();
+    assert_eq!(s.take_copied().as_deref(), Some(DOCS));
+    assert!(s.copied_link());
+}

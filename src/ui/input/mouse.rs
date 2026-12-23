@@ -5,12 +5,18 @@
 //!
 //! | where | wheel | left press / drag / release |
 //! |---|---|---|
-//! | the conversation viewport | three lines (up leaves the tail; the bottom follows it again) | a selection: drag, double-click a word, triple-click a row; release copies |
+//! | the conversation viewport | three lines (up leaves the tail; the bottom follows it again) | a selection: drag, double-click a word, triple-click a row; release copies. A plain click opens the link under it |
 //! | the viewport's last row while scrolled back (`↓ … Ctrl+End`) | — | back to the tail |
 //! | the search line | — | the field takes the keys again |
 //! | a surface | its list (a View: three lines) | a row gets the cursor; the row it is on is chosen; a tab chip focuses it; the hint row focuses the search field |
 //! | the composer | the conversation | the cursor goes under the pointer; a drag selects the draft, double-click a word (the conversation's rule), triple-click all of it; release copies |
 //! | the completion list | the conversation | the item under the pointer (its label or description rows) is highlighted |
+//!
+//! A right press on a link of the conversation copies its URL; anywhere else it does nothing. Both
+//! gestures are for `http`, `https` and `mailto` links (`app::browser::is_web`), found in the cells
+//! the last frame drew (`Screen::link_at`). No modifier is asked for: the protocol does not report Cmd.
+//! A click opens its link [`MULTI_CLICK`] after its press and not at the release — until then a
+//! second press on the cell may still make it a double-click, which selects a word and opens nothing.
 //!
 //! A drag held at the viewport's top row or below its last one scrolls every [`EDGE_STEP`] (one
 //! line at the top; below the viewport 1, 3, 5 … lines with the distance), so a selection crosses
@@ -53,6 +59,11 @@ pub(crate) const COPIED_SHOWN: Duration = Duration::from_secs(4);
 pub(crate) struct MouseState {
     /// The last press: its cell, when, and how many presses in a row it was.
     last_press: Option<(u16, u16, Instant, u8)>,
+    /// Whether the last press began anew: not one of a run on its cell ([`MouseState::press`]
+    /// counts a run's fourth as 1 again, and it is no plain click).
+    fresh: bool,
+    /// Whether the pointer has left the press's cell since: the release then ends no click.
+    strayed: bool,
     /// The pointer while the left button is held down on the conversation or the composer.
     pub(crate) held: Option<(u16, u16)>,
     /// Whether the held button was pressed on the composer: its drag selects the draft.
@@ -70,16 +81,26 @@ impl MouseState {
     /// Counts a press at (`col`, `row`): 1, or 2 and 3 for presses on the same cell within
     /// [`MULTI_CLICK`] of the one before (a fourth starts over).
     pub(crate) fn press(&mut self, col: u16, row: u16, now: Instant) -> u8 {
-        let n = match self.last_press {
+        let run = match self.last_press {
             Some((c, r, at, n))
                 if c == col && r == row && now.saturating_duration_since(at) < MULTI_CLICK =>
             {
-                n % 3 + 1
+                Some(n % 3 + 1)
             }
-            _ => 1,
+            _ => None,
         };
+        self.fresh = run.is_none();
+        self.strayed = false;
+        let n = run.unwrap_or(1);
         self.last_press = Some((col, row, now, n));
         n
+    }
+
+    /// When the plain click a release at (`col`, `row`) ends was pressed: one press on that very
+    /// cell, on the conversation, the pointer never off it. `None` for any other release.
+    fn click(&self, col: u16, row: u16) -> Option<Instant> {
+        let (c, r, at, _) = self.last_press?;
+        (self.fresh && !self.strayed && !self.in_composer && (c, r) == (col, row)).then_some(at)
     }
 }
 
@@ -178,7 +199,14 @@ pub(crate) fn update_mouse(m: &mut Model, ev: MouseEvent) {
                     .push(ViewOp::Select(SelectOp::Press { col, row, clicks }));
             }
         }
+        MouseEventKind::Down(MouseButton::Right) if at == Target::View => {
+            m.view_ops.push(ViewOp::CopyLink { col, row });
+        }
         MouseEventKind::Drag(MouseButton::Left) => {
+            m.mouse.strayed |= m
+                .mouse
+                .last_press
+                .is_some_and(|(c, r, ..)| (c, r) != (col, row));
             if m.mouse.in_composer {
                 composer_drag(m, col, row);
             } else if m.mouse.held.is_some() {
@@ -191,7 +219,12 @@ pub(crate) fn update_mouse(m: &mut Model, ev: MouseEvent) {
             }
         }
         MouseEventKind::Up(MouseButton::Left) if m.mouse.held.is_some() => {
+            let click = m.mouse.click(col, row);
             end_drag(m, SelectOp::Release);
+            if let Some(pressed) = click {
+                let due = pressed + MULTI_CLICK;
+                m.view_ops.push(ViewOp::Click { col, row, due });
+            }
         }
         _ => {}
     }

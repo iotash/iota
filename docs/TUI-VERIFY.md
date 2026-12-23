@@ -276,6 +276,15 @@ parses them). The GUI terminals are not drivable from the test runner: tick thes
 - [ ] **4c.10** At the tail, drag down past the conversation's last row, into the frame and below
       it: every viewport row stays as it was (the edge scroll has nowhere further to go), and
       scrolled back first, the view scrolls down to the tail and stops there.
+- [x] 自动化：scenario 65 **4c.11** A markdown link: OSC 8 on the cells of its text (both rows of a
+      wrapped CJK one, after a scroll too), in the pane and in the terminal of a tmux client with
+      `terminal-features ',*:hyperlinks'`; a click opens it through `$BROWSER`, a right-click copies
+      its URL (`copied https://…`), a drag, a double-click and a `file:` link open nothing; with
+      `mouse: false` it is still written, with `NO_COLOR` it is not.
+- [ ] **4c.12** Ghostty and iTerm2, a real mouse: hovering a link with ⌘ held underlines all of it,
+      a wrapped one as well; a plain click opens it about half a second later and ONCE; a
+      right-click copies the URL and no menu of the terminal's covers it; ⌘-click — say whether the
+      terminal opens it, iota does, or both.
 
 ## 5. Window title (the title stack)
 

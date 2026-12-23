@@ -202,3 +202,19 @@ fn paint_row_tints_a_styled_row_to_the_width_and_never_splits_a_wide_char() {
         format!("\x1b]8;;u\x07x\x1b]8;;\x07\x1b[1m{BG}y")
     );
 }
+
+// A hyperlink the wrap cuts is whole on every row: closed where the row ends — whatever is drawn
+// after it is not the link's — and opened again, with its own parameters, on the next one.
+#[test]
+fn wrapped_rows_close_and_reopen_their_hyperlink() {
+    let open = "\x1b]8;id=1;http://e/a;b\x1b\\";
+    let close = "\x1b]8;;\x1b\\";
+    assert_eq!(
+        wrap_ansi(&format!("ab{open}\x1b[4mcd中文\x1b[0m{close} x"), 5),
+        [
+            format!("ab{open}\x1b[4mcd{close}"),
+            format!("\x1b[4m{open}中文\x1b[0m{close} "),
+            "x".to_owned(),
+        ]
+    );
+}

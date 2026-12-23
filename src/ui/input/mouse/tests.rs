@@ -551,3 +551,109 @@ fn a_multi_click_on_the_composer_selects_a_word_or_the_draft() {
         "a key acts on the selection"
     );
 }
+
+// --- links ---------------------------------------------------------------------------------------
+
+/// The ops `events` — reports at (kind, column) on conversation row 5 — leave, without the
+/// selection's own.
+fn link_ops(events: &[(MouseEventKind, u16)]) -> Vec<ViewOp> {
+    let mut m = test_model();
+    laid_out(&mut m);
+    for &(kind, col) in events {
+        m.handle_event(ev(kind, col, 5));
+    }
+    m.view_ops.retain(|op| !matches!(op, ViewOp::Select(_)));
+    m.view_ops
+}
+
+/// A click is one press and its release on the same cell. A drag, one that came back to the cell
+/// too, a release elsewhere and any press of a run after the first — the fourth, which selects like
+/// a first one, among them — are none.
+#[test]
+fn a_plain_click_is_one_press_and_release_on_a_cell() {
+    const DOWN: MouseEventKind = MouseEventKind::Down(MouseButton::Left);
+    const DRAG: MouseEventKind = MouseEventKind::Drag(MouseButton::Left);
+    const UP: MouseEventKind = MouseEventKind::Up(MouseButton::Left);
+    let clicks = |events: &[(MouseEventKind, u16)]| {
+        let ops = link_ops(events);
+        assert!(
+            ops.iter()
+                .all(|op| matches!(op, ViewOp::Click { row: 5, .. })),
+            "{ops:?}"
+        );
+        ops.len()
+    };
+    assert_eq!(clicks(&[(DOWN, 3), (UP, 3)]), 1);
+    assert_eq!(clicks(&[(DOWN, 3), (DRAG, 3), (UP, 3)]), 1, "never off it");
+    assert_eq!(clicks(&[(DOWN, 3), (DRAG, 4), (UP, 4)]), 0);
+    assert_eq!(clicks(&[(DOWN, 3), (DRAG, 4), (DRAG, 3), (UP, 3)]), 0);
+    assert_eq!(clicks(&[(DOWN, 3), (UP, 4)]), 0);
+    let four = [(DOWN, 3), (UP, 3)].repeat(4);
+    assert_eq!(clicks(&four), 1, "the first alone");
+    assert_eq!(clicks(&[(DOWN, 3), (UP, 3), (DOWN, 9), (UP, 9)]), 2);
+}
+
+/// What ends a drag whose release never came — the window losing focus, a resize, a key — ends no
+/// click, and neither does a release on the composer.
+#[test]
+fn a_release_that_never_came_is_no_click() {
+    let down = ev(MouseEventKind::Down(MouseButton::Left), 3, 5);
+    let up = ev(MouseEventKind::Up(MouseButton::Left), 3, 5);
+    for end in [
+        Event::FocusLost,
+        Event::Resize(80, 24),
+        Event::Key(key(KeyCode::Char('x'))),
+    ] {
+        let mut m = test_model();
+        laid_out(&mut m);
+        m.handle_event(down.clone());
+        m.handle_event(end);
+        m.handle_event(up.clone());
+        assert!(
+            !m.view_ops
+                .iter()
+                .any(|op| matches!(op, ViewOp::Click { .. })),
+            "{:?}",
+            m.view_ops
+        );
+    }
+    let mut m = test_model();
+    laid_out(&mut m);
+    let row = m.vis_h + u16::try_from(m.frame_map.composer).unwrap();
+    m.handle_event(ev(MouseEventKind::Down(MouseButton::Left), 0, row));
+    m.handle_event(ev(MouseEventKind::Up(MouseButton::Left), 0, row));
+    assert_eq!(m.view_ops, []);
+}
+
+/// The link is due a double-click's time after the PRESS, the instant a second press is measured
+/// from too.
+#[test]
+fn a_click_is_due_when_a_second_press_would_be_too_late() {
+    let before = Instant::now();
+    let ops = link_ops(&[
+        (MouseEventKind::Down(MouseButton::Left), 3),
+        (MouseEventKind::Up(MouseButton::Left), 3),
+    ]);
+    let after = Instant::now();
+    let [ViewOp::Click { due, .. }] = ops[..] else {
+        panic!("{ops:?}");
+    };
+    assert!(before + MULTI_CLICK <= due && due <= after + MULTI_CLICK);
+}
+
+/// A right press on the conversation asks for the link under it, and only there: the frame's rows
+/// keep ignoring it.
+#[test]
+fn a_right_press_on_the_conversation_asks_for_its_link() {
+    let right = MouseEventKind::Down(MouseButton::Right);
+    assert_eq!(
+        link_ops(&[(right, 3), (MouseEventKind::Up(MouseButton::Right), 3)]),
+        [ViewOp::CopyLink { col: 3, row: 5 }]
+    );
+    let mut m = test_model();
+    laid_out(&mut m);
+    for row in m.vis_h..24 {
+        m.handle_event(ev(right, 3, row));
+    }
+    assert_eq!(m.view_ops, []);
+}

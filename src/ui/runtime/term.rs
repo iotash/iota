@@ -8,12 +8,15 @@
 //! the test names, never touching the process's terminal.
 
 use std::io::{self, Write};
+use std::time::Instant;
 
 use ratatui::layout::Size;
 
 use super::clipboard::{Clipboard, Copied};
 use super::osc;
 use super::screen::{Prompt, Screen, ViewOp};
+use crate::app::browser;
+use crate::app::env::Env;
 use crate::ui::facade::ProgressState;
 use crate::ui::render::frame::FrameView;
 
@@ -21,6 +24,9 @@ use crate::ui::render::frame::FrameView;
 /// this is `|| io::stdout()` (handles share the one stream); tests hand out clones of a shared
 /// byte buffer.
 pub(crate) type MakeWriter<W> = Box<dyn FnMut() -> W + Send>;
+
+/// Starts the user's browser on a URL; the error is a sentence for the notice row.
+type Opener = Box<dyn FnMut(&str) -> Result<(), String> + Send>;
 
 /// Owns the terminal and the frame's life on it.
 pub(crate) struct Term<W: Write> {
@@ -36,6 +42,13 @@ pub(crate) struct Term<W: Write> {
     focus_on: bool,
     /// Where a selection's text is copied to (the process's environment; a test's records).
     clipboard: Clipboard,
+    /// The link whose URL the copy under way is ([`Term::copy_selection`]).
+    copying: Option<String>,
+    /// How a clicked link is opened ([`browser::open_url`]; a test's records).
+    opener: Opener,
+    /// The URLs a headless terminal's opener was handed.
+    #[cfg(test)]
+    opened: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl<W: Write> Term<W> {
@@ -50,6 +63,7 @@ impl<W: Write> Term<W> {
             true,
             mouse,
             Clipboard::from_env(),
+            Box::new(|url| browser::open_url(&Env::process(), url)),
         )
     }
 
@@ -61,7 +75,22 @@ impl<W: Write> Term<W> {
         size: Size,
         mouse: bool,
     ) -> io::Result<Self> {
-        Self::open(make_writer, size, false, mouse, Clipboard::recording())
+        let urls = std::sync::Arc::<std::sync::Mutex<Vec<String>>>::default();
+        let record = std::sync::Arc::clone(&urls);
+        let opener: Opener = Box::new(move |url| {
+            crate::sync::lock(&record).push(url.to_owned());
+            Ok(())
+        });
+        let mut term = Self::open(
+            make_writer,
+            size,
+            false,
+            mouse,
+            Clipboard::recording(),
+            opener,
+        )?;
+        term.opened = urls;
+        Ok(term)
     }
 
     fn open(
@@ -70,6 +99,7 @@ impl<W: Write> Term<W> {
         live: bool,
         mouse: bool,
         clipboard: Clipboard,
+        opener: Opener,
     ) -> io::Result<Self> {
         let ctrl = make_writer();
         let screen = Box::new(Screen::new(make_writer(), size, live, mouse)?);
@@ -80,6 +110,10 @@ impl<W: Write> Term<W> {
             last_progress: None,
             focus_on: false,
             clipboard,
+            copying: None,
+            opener,
+            #[cfg(test)]
+            opened: std::sync::Arc::default(),
         })
     }
 
@@ -168,16 +202,41 @@ impl<W: Write> Term<W> {
 
     /// Starts copying what the last release selected, or — nothing new selected — collects the
     /// outcome of the copy under way (the clipboard's programs run on a thread). An OSC 52 sequence
-    /// is written here, in order with the frame. `None`: nothing to say yet.
-    pub(crate) fn copy_selection(&mut self) -> io::Result<Option<Copied>> {
+    /// is written here, in order with the frame. `None`: nothing to say yet. A link's copy comes
+    /// back with its URL.
+    pub(crate) fn copy_selection(&mut self) -> io::Result<Option<(Copied, Option<String>)>> {
         let (seq, copied) = match self.screen.take_copied() {
-            Some(text) => self.clipboard.start(text),
+            Some(text) => {
+                self.copying = self.screen.copied_link().then(|| text.clone());
+                self.clipboard.start(text)
+            }
             None => self.clipboard.poll(),
         };
         if let Some(seq) = seq {
             self.write_raw(seq.as_bytes())?;
         }
-        Ok(copied)
+        Ok(copied.map(|c| (c, self.copying.take())))
+    }
+
+    /// Opens the clicked links due at `now` ([`Screen::take_due`]): what went wrong with the last
+    /// that could not be, if any.
+    pub(crate) fn open_due(&mut self, now: Instant) -> Option<String> {
+        let mut failed = None;
+        for url in self.screen.take_due(now) {
+            failed = (self.opener)(&url).err().or(failed);
+        }
+        failed
+    }
+
+    /// When the next clicked link is due.
+    pub(crate) fn next_due(&self) -> Option<Instant> {
+        self.screen.next_due()
+    }
+
+    /// The URLs a headless terminal opened, readable after the terminal has moved.
+    #[cfg(test)]
+    pub(crate) fn opened(&self) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+        std::sync::Arc::clone(&self.opened)
     }
 
     /// Whether a copy's programs are still running (the loop then polls soon).

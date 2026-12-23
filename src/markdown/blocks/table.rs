@@ -14,7 +14,7 @@ use crate::markdown::RenderOptions;
 use crate::markdown::fragment::{Fragment, Source};
 use crate::markdown::inline::{DIM, highlight_inline, strip_inline_markdown};
 use crate::markdown::style::Style;
-use crate::text::ansi::{ansi_width, escape_len_at, sgr_carry};
+use crate::text::ansi::{LINK_CLOSE, ansi_width, escape_len_at, link_carry, sgr_carry};
 use crate::text::line::{Cell, CopyMap, Join, Line};
 use crate::text::width::{cluster_width, graphemes, str_width};
 
@@ -451,8 +451,9 @@ fn tokenize(s: &str) -> Vec<Tok> {
 /// at word boundaries (the spaces at a break are consumed), hard-breaks words longer
 /// than `width` cluster by cluster, keeps escapes in place at zero width. Every row is
 /// then re-sewn self-contained: carried SGR state is re-emitted at each continuation
-/// row's head and an open row is closed with a reset — a padded table cell or barred
-/// quote row must never bleed styling into the frame drawn around it.
+/// row's head and an open row is closed with a reset, a hyperlink the break cuts likewise —
+/// a padded table cell or barred quote row must never bleed styling or a link into the frame
+/// drawn around it.
 ///
 /// Each row says how it joins the one before (copy-joins): the first `Start`, a break at a word
 /// boundary that ate its spaces `Space`, a break inside a word `Glue`.
@@ -532,18 +533,20 @@ pub(crate) fn word_wrap_ansi(s: &str, width: usize) -> Vec<Line> {
         .collect()
 }
 
-/// Re-emits the SGR state carried into each continuation row and closes any state a
+/// Re-emits the SGR state and the hyperlink carried into each continuation row and closes what a
 /// row leaves open (see [`word_wrap_ansi`]). Rows whose spans are self-contained —
 /// every span this crate's `Style` emits closes itself — pass through unchanged.
 fn resew_sgr(mut rows: Vec<String>) -> Vec<String> {
     let mut state = String::new();
+    let mut link = String::new();
     for row in &mut rows {
         let original = std::mem::take(row);
-        let carried = state.clone();
+        let mut rebuilt = format!("{state}{link}{original}");
         state = sgr_carry(&state, &original);
-        let mut rebuilt = String::new();
-        rebuilt.push_str(&carried);
-        rebuilt.push_str(&original);
+        link = link_carry(&link, &original);
+        if !link.is_empty() {
+            rebuilt.push_str(LINK_CLOSE);
+        }
         if !state.is_empty() {
             rebuilt.push_str("\x1b[0m");
         }
@@ -635,6 +638,18 @@ mod tests {
         // broken row closes itself.
         let rows = word_wrap_ansi("\x1b[1maa bb\x1b[0m", 3);
         assert_eq!(rows, ["\x1b[1maa\x1b[0m", "\x1b[1mbb\x1b[0m"]);
+        // A link the break cuts is closed and opened again: the padding and the borders drawn
+        // after a cell's row are not the link's.
+        let rows = word_wrap_ansi("\x1b]8;;u\x1b\\aa bb\x1b]8;;\x1b\\ c", 3);
+        let (open, close) = ("\x1b]8;;u\x1b\\", "\x1b]8;;\x1b\\");
+        assert_eq!(
+            rows,
+            [
+                format!("{open}aa{close}"),
+                format!("{open}bb{close}"),
+                "c".to_owned()
+            ]
+        );
         // Self-contained spans pass through untouched.
         let rows = word_wrap_ansi("\x1b[1maa\x1b[0m bb", 10);
         assert_eq!(rows, ["\x1b[1maa\x1b[0m bb"]);

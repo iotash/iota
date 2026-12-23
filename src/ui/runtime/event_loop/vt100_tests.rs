@@ -65,6 +65,8 @@ struct LoopHarness {
     join: thread::JoinHandle<io::Result<()>>,
     /// What the terminal's (recording) clipboard was handed.
     copied: Arc<Mutex<Vec<String>>>,
+    /// The URLs the terminal's (recording) browser was handed.
+    opened: Arc<Mutex<Vec<String>>>,
 }
 
 /// The loop at 80×24, its region the live one's (committed rows go straight to the
@@ -90,7 +92,7 @@ fn start_loop_mouse(mouse: bool) -> LoopHarness {
     let buf = SharedBuf::default();
     let wtr = buf.clone();
     let t = Term::headless(Box::new(move || wtr.clone()), Size::new(80, 24), mouse).unwrap();
-    let copied = t.copied();
+    let (copied, opened) = (t.copied(), t.opened());
     let (etx, erx) = mpsc::channel();
     let events = ChannelEvents::new(erx);
     let join =
@@ -104,6 +106,7 @@ fn start_loop_mouse(mouse: bool) -> LoopHarness {
         region,
         join,
         copied,
+        opened,
     }
 }
 
@@ -1938,14 +1941,17 @@ fn the_copy_status_names_the_ways() {
         (&["tmux"], false),
     ] {
         let ways = ways.iter().map(|w| (*w).to_owned()).collect();
-        m.copy_done(Copied::Done {
-            chars: 14,
-            ways,
-            osc_too_large,
-        });
+        m.copy_done(
+            Copied::Done {
+                chars: 14,
+                ways,
+                osc_too_large,
+            },
+            None,
+        );
         said.push(m.copied.as_ref().map(|(t, _)| t.clone()).unwrap());
     }
-    m.copy_done(Copied::TooLarge { chars: 1 });
+    m.copy_done(Copied::TooLarge { chars: 1 }, None);
     said.push(m.copied.as_ref().map(|(t, _)| t.clone()).unwrap());
     assert_eq!(
         said,
@@ -3512,4 +3518,62 @@ fn a_take_back_after_fg_writes_the_last_resume_report_again() {
     );
     assert_eq!(shown(&parse(&lh.buf)), before, "the screen changed");
     lh.quit_and_join(Duration::from_secs(2));
+}
+
+/// A link through the loop: a click opens it once a double-click can no longer follow, a
+/// double-click selects the word and opens nothing, a right-click copies the whole URL — longer than
+/// the row, which cuts it on the screen alone — and says so.
+#[test]
+fn a_link_is_opened_by_a_click_and_copied_by_a_right_click() {
+    use crate::ui::input::mouse::MULTI_CLICK;
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    let h = start_loop_mouse(true);
+    let url = format!("https://example.com/{}", "a/".repeat(60));
+    let link = crate::markdown::hyperlink(&url, "docs", true);
+    h.tx.send(UiMsg::Scrollback(Block::rows([format!("{link} here")])))
+        .unwrap();
+    h.sync();
+    let send = |kind| {
+        let ev = MouseEvent {
+            kind,
+            column: 1,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        };
+        h.etx.send(Event::Mouse(ev)).unwrap();
+    };
+    let click = || {
+        send(MouseEventKind::Down(MouseButton::Left));
+        send(MouseEventKind::Up(MouseButton::Left));
+    };
+    let opened = || crate::sync::lock(&h.opened).clone();
+    let copied = || crate::sync::lock(&h.copied).clone();
+
+    click();
+    click();
+    assert!(h.wait_until(Duration::from_secs(5), |_| !copied().is_empty()));
+    assert_eq!(copied(), ["docs"], "the double-click's word");
+    thread::sleep(MULTI_CLICK * 2);
+    h.sync();
+    assert_eq!(opened(), Vec::<String>::new(), "and nothing opened");
+
+    let at = Instant::now();
+    click();
+    assert!(h.wait_until(Duration::from_secs(5), |_| !opened().is_empty()));
+    assert!(at.elapsed() >= MULTI_CLICK, "after {:?}", at.elapsed());
+    assert_eq!(opened(), [url.as_str()]);
+
+    send(MouseEventKind::Down(MouseButton::Right));
+    send(MouseEventKind::Up(MouseButton::Right));
+    assert!(h.wait_until(Duration::from_secs(5), |_| copied().len() == 2));
+    assert_eq!(copied()[1], url, "all of it");
+    h.sync();
+    let shown = h.contents();
+    let notice = shown.lines().find(|l| l.contains("copied")).unwrap().trim();
+    assert_eq!(
+        notice,
+        format!("copied {}…", &url[..80 - "copied …".len() + 2])
+    );
+    assert_eq!(opened().len(), 1, "a right-click opens nothing");
+    h.quit_and_join(Duration::from_secs(5));
 }

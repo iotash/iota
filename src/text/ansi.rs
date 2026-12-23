@@ -48,6 +48,39 @@ pub(crate) fn escape_len_at(b: &[u8], i: usize) -> usize {
     b.len() - i
 }
 
+/// The OSC 8 sequence that ends a hyperlink.
+pub(crate) const LINK_CLOSE: &str = "\x1b]8;;\x1b\\";
+
+/// The URL of `seq` when it is a whole OSC 8 sequence (`ESC ] 8 ; params ; URL`, BEL- or
+/// ST-terminated): empty when it ends a hyperlink, `None` for any other escape.
+pub(crate) fn link_url(seq: &str) -> Option<&str> {
+    let body = seq.strip_prefix("\x1b]8;")?;
+    let body = body
+        .strip_suffix("\x1b\\")
+        .or_else(|| body.strip_suffix('\x07'))?;
+    body.split_once(';').map(|(_, url)| url)
+}
+
+/// The OSC 8 sequence in force after `row` when `open` (`""`: none) was in force before it —
+/// [`sgr_carry`]'s twin for the hyperlink: a row that ends inside a link is closed with
+/// [`LINK_CLOSE`], and the next one opens it again.
+pub(crate) fn link_carry(open: &str, row: &str) -> String {
+    let b = row.as_bytes();
+    let mut open = open;
+    let mut i = 0;
+    while let Some(j) = row[i..].find('\x1b') {
+        let at = i + j;
+        let n = escape_len_at(b, at).max(1);
+        i = at + n;
+        match link_url(&row[at..i]) {
+            Some("") => open = "",
+            Some(_) => open = &row[at..i],
+            None => {}
+        }
+    }
+    open.to_owned()
+}
+
 /// Removes every CSI and OSC escape (SGR and OSC 8 hyperlinks alike), leaving the text
 /// the user actually sees — what [`ansi_width`] measures.
 pub fn strip_ansi(s: &str) -> String {
@@ -259,19 +292,23 @@ pub fn clip_line(s: &str, start: usize, width: usize) -> String {
 /// Hard wrap (ANSI+CJK-aware, x/ansi Hardwrap twin with `preserveSpace`) then re-emit
 /// the SGR state active at each row boundary so every row renders correctly in
 /// isolation (clip.go wrapANSI): a viewport clipped mid-line must not lose the line's
-/// styling when the row that opened it scrolls out of view.
+/// styling when the row that opened it scrolls out of view. A hyperlink the break cuts is
+/// closed at the row's end and opened again on the next one, for the same reason.
 pub fn wrap_ansi(s: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut rows = hardwrap(s, width);
     let mut state = String::new();
-    for (i, row) in rows.iter_mut().enumerate() {
+    let mut link = String::new();
+    for row in &mut rows {
         // The carry folds the ORIGINAL row (before prefixing), exactly like Go's
         // range-copy semantics — otherwise the re-emitted prefix would double.
-        let original = row.clone();
-        if i > 0 && !state.is_empty() {
-            *row = format!("{state}{original}");
-        }
+        let original = std::mem::take(row);
+        *row = format!("{state}{link}{original}");
         state = sgr_carry(&state, &original);
+        link = link_carry(&link, &original);
+        if !link.is_empty() {
+            row.push_str(LINK_CLOSE);
+        }
     }
     rows
 }

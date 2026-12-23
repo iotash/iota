@@ -107,7 +107,7 @@ fn render_plain(rows: &[String], w: u16, h: u16) -> Vec<String> {
     let mut term = ratatui::Terminal::new(backend).unwrap();
     let lines: Vec<ratatui::text::Line<'static>> = rows
         .iter()
-        .map(|r| crate::ui::render::spans::ansi_to_spans(r))
+        .map(|r| crate::ui::render::spans::ansi_to_spans(r).line)
         .collect();
     term.draw(|f| {
         f.render_widget(
@@ -965,6 +965,7 @@ fn queue_rows_without_an_editable_entry_carry_no_hint() {
 
 fn spans_of(s: &str) -> Vec<(String, ratatui::style::Style)> {
     crate::ui::render::spans::ansi_to_spans(s)
+        .line
         .spans
         .into_iter()
         .map(|sp| (sp.content.into_owned(), sp.style))

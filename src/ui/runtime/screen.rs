@@ -22,6 +22,10 @@
 //! - **A frame** is one `Terminal::draw`: autoresize, layout, `Buffer::diff`, the cursor. The
 //!   bytes collect in [`SyncOut`] and leave in one write per loop iteration, under X-55's rule
 //!   (a write longer than `SYNC_MIN` is one DEC 2026 synchronized update).
+//! - **A hyperlink** is written as OSC 8 around the cells it covers (`render::links`): [`Out`]
+//!   holds the links of the frame the screen shows, opens one once per run of cells the diff
+//!   writes and closes it after them, so nothing else is ever written inside a link. A cell
+//!   whose link alone changed is written too. The mouse is hit-tested against the same links.
 //! - **A resize** is a size handed to the backend; the next draw clears the screen and repaints
 //!   every cell, at a changed size or the one it last drew. No cursor query is ever made ([`Out`]
 //!   answers ratatui's own `get_cursor_position` from the last position it set).
@@ -35,21 +39,25 @@
 use std::io::{self, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Instant;
 
 use crossterm::queue;
 use crossterm::terminal::{Clear, ClearType as CtClear, EnterAlternateScreen};
 use ratatui::backend::{Backend, ClearType, CrosstermBackend, WindowSize};
-use ratatui::buffer::{Buffer, Cell};
+use ratatui::buffer::{Buffer, Cell, CellDiffOption};
 use ratatui::layout::{Position, Rect, Size};
 use ratatui::style::{Color, Modifier};
 use ratatui::text::{Line, Text};
 use ratatui::widgets::Paragraph;
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
+use crate::app::browser;
+use crate::text::ansi::LINK_CLOSE;
 use crate::text::line::CopyMap;
 use crate::ui::render::frame::FrameView;
+use crate::ui::render::links::Links;
 use crate::ui::render::selection::{self, Point, Selection};
-use crate::ui::render::spans::ansi_to_spans;
+use crate::ui::render::spans::{Row, ansi_to_spans};
 use crate::ui::render::theme::{FAINT, RESET, REV_ON, SELECTION_BG};
 
 /// Whether a live [`Screen`] holds the alternate screen now — set by the live constructor only
@@ -103,6 +111,12 @@ pub(crate) enum ViewOp {
     /// What a release of the composer's selection copies: handed on as a conversation release's
     /// is ([`Screen::take_copied`]).
     Copy(String),
+    /// The release at (`col`, `row`) ended a plain click — no drag, not one of a double-click's:
+    /// the link pressed there, if any, is opened at `due`, unless a second press on the cell
+    /// comes first ([`Screen::take_due`]).
+    Click { col: u16, row: u16, due: Instant },
+    /// A right press at (`col`, `row`): the link there is copied, its whole URL.
+    CopyLink { col: u16, row: u16 },
 }
 
 /// The columns a drag must cover on its own line to select (and copy) anything — the composer's
@@ -178,6 +192,21 @@ pub(crate) struct Screen<W: Write> {
     marks: Vec<Option<(u64, usize)>>,
     /// The text the last release selected, until the loop copies it.
     copied: Option<String>,
+    /// Whether [`Screen::copied`] is a link's URL.
+    copied_link: bool,
+    /// The link under the last left press, read when it came: output that moves the
+    /// conversation before the release does not change what was clicked.
+    pressed: Option<Arc<str>>,
+    /// The links clicked, each waiting out the time a double-click has to show itself.
+    opening: Vec<Opening>,
+}
+
+/// A clicked link that is about to be opened.
+struct Opening {
+    url: Arc<str>,
+    /// The cell clicked: a second press on it takes the click back.
+    cell: (u16, u16),
+    due: Instant,
 }
 
 /// Which screen the terminal shows.
@@ -220,6 +249,7 @@ impl<W: Write> Screen<W> {
             size,
             cursor: Position::ORIGIN,
             mute: false,
+            links: Links::default(),
         };
         let term = Terminal::with_options(
             backend,
@@ -245,6 +275,9 @@ impl<W: Write> Screen<W> {
             drag: None,
             marks: Vec::new(),
             copied: None,
+            copied_link: false,
+            pressed: None,
+            opening: Vec::new(),
         })
     }
 
@@ -273,6 +306,41 @@ impl<W: Write> Screen<W> {
     /// The text the last release selected, once (the loop hands it to the clipboard).
     pub(crate) fn take_copied(&mut self) -> Option<String> {
         self.copied.take()
+    }
+
+    /// Whether the last text [`Screen::take_copied`] handed out was a link's URL.
+    pub(crate) const fn copied_link(&self) -> bool {
+        self.copied_link
+    }
+
+    /// Takes the clicked links due at `now`, in the order clicked.
+    pub(crate) fn take_due(&mut self, now: Instant) -> Vec<Arc<str>> {
+        self.opening
+            .extract_if(.., |o| o.due <= now)
+            .map(|o| o.url)
+            .collect()
+    }
+
+    /// When the next clicked link is due.
+    pub(crate) fn next_due(&self) -> Option<Instant> {
+        self.opening.iter().map(|o| o.due).min()
+    }
+
+    /// The link of the screen cell (`col`, `row`) as last drawn, when it is one the mouse acts on
+    /// ([`browser::is_web`]).
+    fn link_at(&self, col: u16, row: u16) -> Option<Arc<str>> {
+        self.term
+            .backend()
+            .links
+            .at(col, row)
+            .filter(|url| browser::is_web(url))
+            .cloned()
+    }
+
+    /// Hands `text` to the loop to copy.
+    fn copy(&mut self, text: String, link: bool) {
+        self.copied = Some(text);
+        self.copied_link = link;
     }
 
     /// Appends committed blocks to the conversation. Nothing is written: the next draw lays out
@@ -342,7 +410,20 @@ impl<W: Write> Screen<W> {
                 }
             }
             ViewOp::Select(op) => self.select(op, width, h),
-            ViewOp::Copy(text) => self.copied = Some(text),
+            ViewOp::Copy(text) => self.copy(text, false),
+            ViewOp::Click { col, row, due } => {
+                if let Some(url) = self.pressed.take() {
+                    // A click beside the first on the same link is the same wish.
+                    self.opening.retain(|o| o.url != url);
+                    let cell = (col, row);
+                    self.opening.push(Opening { url, cell, due });
+                }
+            }
+            ViewOp::CopyLink { col, row } => {
+                if let Some(url) = self.link_at(col, row) {
+                    self.copy(url.to_string(), true);
+                }
+            }
         }
         Ok(())
     }
@@ -353,6 +434,10 @@ impl<W: Write> Screen<W> {
             SelectOp::Press { col, row, clicks } => {
                 self.sel = None;
                 self.drag = None;
+                self.pressed = self.link_at(col, row);
+                if clicks > 1 {
+                    self.opening.retain(|o| o.cell != (col, row));
+                }
                 let Some(Some((n, line))) = self.marks.get(usize::from(row)).copied() else {
                     return;
                 };
@@ -424,7 +509,9 @@ impl<W: Write> Screen<W> {
                 Some(true) => {
                     if let Some(sel) = self.sel {
                         let text = selection::text(&sel, |n| self.conv.plain_lines(n, width));
-                        self.copied = (!text.is_empty()).then_some(text);
+                        if !text.is_empty() {
+                            self.copy(text, false);
+                        }
                     }
                 }
                 Some(false) => self.sel = None,
@@ -752,7 +839,7 @@ impl<W: Write> Screen<W> {
                     .jump_to(hit, s.query(), usize::from(width), usize::from(view_h));
             }
         }
-        let (lines, bottom) = self.view_lines(usize::from(width), prompt);
+        let (rows, bottom) = self.view_lines(usize::from(width), prompt);
         let fresh = self
             .conv
             .take_fresh(usize::from(width), usize::from(view_h));
@@ -760,6 +847,17 @@ impl<W: Write> Screen<W> {
             self.scroll_region(n, vis)?;
         }
         self.mark_view(usize::from(width));
+        let mut drawn = Links::default();
+        let mut linked = |rows: Vec<Row>, top: u16| -> Vec<Line<'static>> {
+            (top..)
+                .zip(rows)
+                .map(|(y, row)| {
+                    drawn.add(y, &row.links, width);
+                    row.line
+                })
+                .collect()
+        };
+        let lines = linked(rows, 0);
         let mut lit = self.selected_cells(&lines, usize::from(width));
         let conv = Rect::new(0, 0, width, vis);
         let frame = Rect::new(0, vis, width, frame_h);
@@ -771,8 +869,10 @@ impl<W: Write> Screen<W> {
             let y = cell(row.checked_sub(cut)?);
             (y < frame_h).then(|| (vis + y, cell(from), cell(to)))
         }));
-        let frame_lines: Vec<Line<'static>> =
-            view.rows[cut..].iter().map(|r| ansi_to_spans(r)).collect();
+        let frame_rows = view.rows[cut..].iter().map(|r| ansi_to_spans(r)).collect();
+        let frame_lines = linked(frame_rows, vis);
+        let was = std::mem::replace(&mut self.term.backend_mut().links, drawn);
+        let relinked = self.term.backend().links.changed(&was);
         // While a query is typed the real cursor is on the search line (an IME's candidate window
         // follows it), not in the composer.
         let typing = self
@@ -806,6 +906,12 @@ impl<W: Write> Screen<W> {
             for &(y, from, to) in &lit {
                 for x in from..to.min(width) {
                     select_cell(&mut buf[(x, y)], color);
+                }
+            }
+            // The diff compares cells, and a cell does not know its link.
+            for &at in &relinked {
+                if let Some(cell) = buf.cell_mut(at) {
+                    cell.set_diff_option(CellDiffOption::AlwaysUpdate);
                 }
             }
             if let Some(pos) = cursor {
@@ -901,15 +1007,16 @@ impl<W: Write> Screen<W> {
         let applied = self.term.apply_buffer().map(|_| ());
         self.term.backend_mut().mute = false;
         applied?;
+        self.term.backend_mut().links.scroll_up(n, vis);
         write!(self.out(), "\x1b[1;{vis}r\x1b[{n}S\x1b[r")
     }
 
-    /// The visible rows as spans, top to bottom, the search's matches highlighted, and the
+    /// The visible rows parsed, top to bottom, the search's matches highlighted, and the
     /// screen row under the conversation's last line: the conversation is laid out in its
     /// rectangle from the top row and only the rows above the frame are kept. The last
     /// visible row is the search line while a search is on and, otherwise, the way back to the
     /// tail when the view is anchored.
-    fn view_lines(&mut self, width: usize, prompt: Option<&Prompt>) -> (Vec<Line<'static>>, u16) {
+    fn view_lines(&mut self, width: usize, prompt: Option<&Prompt>) -> (Vec<Row>, u16) {
         let (h, vis) = (usize::from(self.view_h), usize::from(self.vis_h));
         let hl = self.search.as_ref().and_then(Search::highlight);
         let mut lines = self.conv.view_lines(width, h, hl.as_ref());
@@ -1060,6 +1167,8 @@ struct Out<W: Write> {
     /// Whether ratatui's writes are dropped ([`Screen::scroll_region`] hands it a frame the
     /// screen already shows).
     mute: bool,
+    /// The hyperlinks of the screen: the drawn frame's, set before its cells are written.
+    links: Links,
 }
 
 impl<W: Write> Backend for Out<W> {
@@ -1072,7 +1181,24 @@ impl<W: Write> Backend for Out<W> {
         if self.mute {
             return Ok(());
         }
-        self.inner.draw(content)
+        if self.links.is_empty() {
+            return self.inner.draw(content);
+        }
+        // One run of cells per link, and per stretch without one.
+        let mut content = content.peekable();
+        while let Some(&(x, y, _)) = content.peek() {
+            let url = self.links.at(x, y);
+            if let Some(url) = url {
+                write!(self.inner, "\x1b]8;;{url}\x1b\\")?;
+            }
+            let run =
+                std::iter::from_fn(|| content.next_if(|&(x, y, _)| self.links.at(x, y) == url));
+            self.inner.draw(run)?;
+            if url.is_some() {
+                self.inner.write_all(LINK_CLOSE.as_bytes())?;
+            }
+        }
+        Ok(())
     }
 
     fn hide_cursor(&mut self) -> io::Result<()> {
@@ -1096,10 +1222,12 @@ impl<W: Write> Backend for Out<W> {
     }
 
     fn clear(&mut self) -> io::Result<()> {
+        self.links = Links::default();
         self.inner.clear()
     }
 
     fn clear_region(&mut self, clear_type: ClearType) -> io::Result<()> {
+        self.links = Links::default();
         self.inner.clear_region(clear_type)
     }
 

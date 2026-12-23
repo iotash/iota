@@ -3,6 +3,29 @@
 All notable changes to iota are recorded here. The same notes, rendered, are at
 <https://iota.sh/changelog>.
 
+## Unreleased
+
+### Added
+
+- **Links in an answer are real hyperlinks.** On the full screen the text
+  of a markdown link now reaches the terminal as a hyperlink (OSC 8), so a
+  terminal that supports them can underline it and open it its own way. In
+  tmux that takes `set -as terminal-features ',*:hyperlinks'`.
+- **Click a link to open it, right-click to copy its URL.** Both work on
+  `http`, `https` and `mailto` links in the conversation. A click opens
+  the browser (`$BROWSER` when set) after half a second, the time it takes
+  to know it is not a double-click, which still selects a word. A
+  right-click copies the whole URL and says `copied https://…`. With
+  `mouse: false` neither happens, and the hyperlinks are still there.
+
+### Fixed
+
+- **A long link in a table cell or a quote no longer runs on.** Where the
+  link wrapped, its hyperlink covered the padding, the borders and the
+  neighbouring cells too, in what iota writes to the scrollback.
+- **On Windows, `iota mcp login` opens the whole login URL.** The browser
+  is no longer started through `cmd`, which cut a URL at its first `&`.
+
 ## 0.16.2 - 2026-12-21
 
 ### Changed

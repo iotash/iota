@@ -7,10 +7,10 @@
 //! backgrounds), 256-color 38;5/48;5 and truecolor 38;2/48;2 — round-trip pinned by the
 //! WP44 goldens.
 //!
-//! OSC sequences (OSC 8 hyperlinks included) are passed OVER zero-width: their text
-//! renders, the escapes contribute nothing, and parsing never desyncs. A terminal cell
-//! cannot carry an OSC 8 wrapper, so the link itself does not survive the cell grid —
-//! recorded against T-05 in the deviations log.
+//! OSC sequences are passed OVER zero-width: their text renders, the escapes contribute
+//! nothing, and parsing never desyncs. An OSC 8 hyperlink is kept beside the line ([`Row`]'s
+//! `links`: the display columns its text is drawn on and its URL) — a ratatui cell has no place
+//! for one — and the screen writes it back around those cells (`render::links`).
 //!
 //! This boundary is also where the frame honours `NO_COLOR` (DIVERGENCES X-28): under
 //! [`crate::app::color::ColorMode::Off`] a parsed foreground or background never reaches the
@@ -21,8 +21,13 @@
 //! INSIDE a `\x1b[…m` it has already opened, so every suppressed color used to arrive as
 //! a bare `\x1b[m` — a full reset — and the attributes around it were lost.
 
+use std::sync::Arc;
+
+use ratatui::buffer::CellWidth as _;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+
+use crate::text::ansi::{escape_len_at, link_url};
 
 /// Accumulated SGR state between escape sequences.
 #[derive(Clone, Copy, Default)]
@@ -152,84 +157,97 @@ fn extended(rest: &[u16]) -> (Option<Color>, usize) {
     }
 }
 
-/// Parses one raw ANSI row into a styled ratatui [`Line`] under the process's color
+/// One raw ANSI row as the screen draws it.
+#[derive(Debug, Default)]
+pub(crate) struct Row {
+    /// The styled text.
+    pub(crate) line: Line<'static>,
+    /// The hyperlinks over it, left to right.
+    pub(crate) links: Vec<Link>,
+}
+
+/// A hyperlink over a row: the display columns `[from, to)` its text is drawn on, and its URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Link {
+    pub(crate) from: u16,
+    pub(crate) to: u16,
+    pub(crate) url: Arc<str>,
+}
+
+/// Parses one raw ANSI row into a styled [`Row`] under the process's color
 /// decision ([`crate::app::color::enabled`]).
 ///
-/// Only SGR sequences change state; every other CSI is skipped, OSC sequences (BEL- or
-/// ST-terminated) are passed over zero-width, and a bare two-byte escape is dropped.
-/// The text between escapes lands in spans carrying the accumulated style.
-pub(crate) fn ansi_to_spans(s: &str) -> Line<'static> {
+/// Only SGR sequences change the style and only OSC 8 the link; every other CSI and OSC is
+/// skipped, and a bare two-byte escape is dropped. The text between escapes lands in spans
+/// carrying the accumulated style.
+pub(crate) fn ansi_to_spans(s: &str) -> Row {
     ansi_to_spans_with(s, crate::app::color::enabled())
 }
 
 /// [`ansi_to_spans`] with the color decision made explicit: `false` keeps every parsed
-/// foreground and background out of the cells (the `NO_COLOR` frame).
-pub(crate) fn ansi_to_spans_with(s: &str, color: bool) -> Line<'static> {
+/// foreground and background out of the cells, and every hyperlink (the `NO_COLOR` frame).
+pub(crate) fn ansi_to_spans_with(s: &str, color: bool) -> Row {
     let bytes = s.as_bytes();
     let mut spans: Vec<Span<'static>> = Vec::new();
+    // Each span's URL, beside `spans`.
+    let mut urls: Vec<Option<Arc<str>>> = Vec::new();
     let mut state = SgrState::default();
-    let mut text = String::new();
+    let mut link: Option<Arc<str>> = None;
     let mut i = 0;
     while i < s.len() {
-        if bytes[i] == 0x1b {
-            match bytes.get(i + 1) {
-                Some(b'[') => {
-                    // CSI: parameters/intermediates up to a final byte 0x40..=0x7e.
-                    let mut j = i + 2;
-                    while j < s.len() && !(0x40..=0x7e).contains(&bytes[j]) {
-                        j += 1;
-                    }
-                    if j >= s.len() {
-                        break; // unterminated escape: drop the tail
-                    }
-                    if bytes[j] == b'm'
-                        && bytes[i + 2..j]
-                            .iter()
-                            .all(|c| c.is_ascii_digit() || *c == b';')
-                    {
-                        flush(&mut spans, &mut text, state, color);
-                        state.apply(&s[i + 2..j]);
-                    }
-                    i = j + 1;
-                }
-                Some(b']') => {
-                    // OSC: BEL- or ST-terminated; zero-width passthrough.
-                    let mut j = i + 2;
-                    let mut end = s.len();
-                    while j < s.len() {
-                        if bytes[j] == 0x07 {
-                            end = j + 1;
-                            break;
-                        }
-                        if bytes[j] == 0x1b && bytes.get(j + 1) == Some(&b'\\') {
-                            end = j + 2;
-                            break;
-                        }
-                        j += 1;
-                    }
-                    i = end;
-                }
-                Some(_) => i += 2, // other escape: ESC + one byte
-                None => break,
-            }
+        let text = &s[i..i + s[i..].find('\x1b').unwrap_or(s.len() - i)];
+        if !text.is_empty() {
+            spans.push(Span::styled(text.to_owned(), state.style(color)));
+            urls.push(link.clone());
+            i += text.len();
             continue;
         }
-        let Some(ch) = s[i..].chars().next() else {
-            break;
-        };
-        text.push(ch);
-        i += ch.len_utf8();
+        let n = escape_len_at(bytes, i);
+        if n == 0 {
+            // Another escape: ESC and one character.
+            i += 1 + s[i + 1..].chars().next().map_or(0, char::len_utf8);
+            continue;
+        }
+        let seq = &s[i..i + n];
+        i += n;
+        if let Some(params) = seq.strip_prefix("\x1b[").and_then(|p| p.strip_suffix('m')) {
+            if params.bytes().all(|c| c.is_ascii_digit() || c == b';') {
+                state.apply(params);
+            }
+        } else if color && let Some(url) = link_url(seq) {
+            // A control character would end or escape the sequence the screen writes it in.
+            let url: String = url.chars().filter(|c| !c.is_control()).collect();
+            link = (!url.is_empty()).then(|| url.into());
+        }
     }
-    flush(&mut spans, &mut text, state, color);
-    Line::from(spans)
+    Row {
+        links: links(&spans, urls),
+        line: Line::from(spans),
+    }
 }
 
-/// Emits the pending text as one span under `state` (no-op for empty text).
-fn flush(spans: &mut Vec<Span<'static>>, text: &mut String, state: SgrState, color: bool) {
-    if text.is_empty() {
-        return;
+/// The columns each URL of `urls` (one entry per span) covers, neighbours of one URL joined —
+/// measured on the graphemes and by the ruler ratatui places them with.
+fn links(spans: &[Span<'_>], urls: Vec<Option<Arc<str>>>) -> Vec<Link> {
+    let mut out: Vec<Link> = Vec::new();
+    if urls.iter().all(Option::is_none) {
+        return out;
     }
-    spans.push(Span::styled(std::mem::take(text), state.style(color)));
+    let mut to = 0u16;
+    for (span, url) in spans.iter().zip(urls) {
+        let from = to;
+        for g in span.styled_graphemes(Style::default()) {
+            to = to.saturating_add(g.symbol.cell_width());
+        }
+        let Some(url) = url.filter(|_| from < to) else {
+            continue;
+        };
+        match out.last_mut() {
+            Some(last) if last.to == from && last.url == url => last.to = to,
+            _ => out.push(Link { from, to, url }),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -240,6 +258,7 @@ mod tests {
 
     fn spans(s: &str, color: bool) -> Vec<(String, Style)> {
         ansi_to_spans_with(s, color)
+            .line
             .spans
             .into_iter()
             .map(|sp| (sp.content.into_owned(), sp.style))
@@ -280,5 +299,38 @@ mod tests {
         let hint = got.iter().find(|(t, _)| t == "hint").expect("hint span");
         assert_eq!(hint.1.fg, Some(Color::Rgb(1, 2, 3)));
         assert!(hint.1.add_modifier.contains(Modifier::DIM));
+    }
+    fn links(s: &str, color: bool) -> Vec<(u16, u16, String)> {
+        ansi_to_spans_with(s, color)
+            .links
+            .into_iter()
+            .map(|l| (l.from, l.to, l.url.to_string()))
+            .collect()
+    }
+
+    /// T-05: a hyperlink is the columns its text is drawn on — across a style change inside it,
+    /// with either terminator, over wide characters; two side by side stay two.
+    #[test]
+    fn a_hyperlink_is_kept_as_the_columns_it_covers() {
+        let row = "a \x1b]8;;http://e/1\x1b\\b\x1b[1m中c\x1b[0m\x1b]8;;\x1b\\\x1b]8;id=x;http://e/2;y\x07文\x1b]8;;\x07 z";
+        assert_eq!(
+            links(row, true),
+            [
+                (2, 6, "http://e/1".to_owned()),
+                (6, 8, "http://e/2;y".to_owned())
+            ]
+        );
+        let text: String = spans(row, true).into_iter().map(|(t, _)| t).collect();
+        assert_eq!(text, "a b中c文 z");
+        assert_eq!(links(row, false), [], "NO_COLOR has no hyperlink");
+    }
+
+    /// A URL's control characters — C0, DEL and C1, whose U+009C ends an OSC in some terminals —
+    /// never leave this boundary.
+    #[test]
+    fn a_urls_control_characters_are_dropped() {
+        let row = "\x1b]8;;http://e/\x1bc\r\n\u{7f}\u{9c}x\x07t";
+        assert_eq!(links(row, true), [(0, 1, "http://e/cx".to_owned())]);
+        assert_eq!(links("\x1b]8;;\u{9c}\x07t", true), []);
     }
 }

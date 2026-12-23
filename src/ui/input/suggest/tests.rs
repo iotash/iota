@@ -556,7 +556,7 @@ fn the_columns_stay_distinct_without_colour() {
         ])
         .map(|(r, (l, d))| (r, l, d))
     {
-        let line = ansi_to_spans_with(row, false);
+        let line = ansi_to_spans_with(row, false).line;
         // The highlighted row keeps its `▸` with the tint gone.
         assert_eq!(
             line.spans.iter().any(|s| s.content.starts_with('▸')),

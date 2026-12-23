@@ -44,6 +44,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio_util::sync::CancellationToken;
 
 use crate::app::HostDirs;
+use crate::app::browser::open_url;
 use crate::app::env::Env;
 
 /// The directory under `~/.iota` that holds one token file per server.
@@ -513,7 +514,7 @@ fn probe_failure(e: &reqwest::Error) -> String {
 /// How the authorization URL reaches the user.
 #[derive(Clone, Debug)]
 pub enum Browser {
-    /// `$BROWSER` when set, else the platform's opener (`open` / `xdg-open` / `start`).
+    /// `$BROWSER` when set, else the platform's opener ([`crate::app::browser::open_url`]).
     Open(Env),
     /// Print the URL only (`--no-browser`, or a build that knows it has no desktop).
     Print,
@@ -1101,34 +1102,6 @@ fn percent_decode(value: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
-}
-
-/// Starts the user's browser on `url`: `$BROWSER` (a command line; the URL is appended) when set, else the
-/// platform opener. The child is detached; only a spawn failure is reported.
-pub fn open_url(env: &Env, url: &str) -> Result<(), String> {
-    let (program, args): (String, Vec<String>) =
-        match env.var("BROWSER").filter(|b| !b.trim().is_empty()) {
-            Some(browser) => {
-                let mut parts = browser.split_whitespace().map(str::to_owned);
-                let program = parts.next().unwrap_or_default();
-                (program, parts.collect())
-            }
-            None if cfg!(target_os = "macos") => ("open".to_owned(), Vec::new()),
-            None if cfg!(windows) => (
-                "cmd".to_owned(),
-                vec!["/C".to_owned(), "start".to_owned(), String::new()],
-            ),
-            None => ("xdg-open".to_owned(), Vec::new()),
-        };
-    std::process::Command::new(&program)
-        .args(&args)
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(drop)
-        .map_err(|e| format!("could not start {program}: {e}"))
 }
 
 // ---------------------------------------------------------------- logout

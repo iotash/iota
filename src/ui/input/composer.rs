@@ -530,7 +530,7 @@ mod tests {
         let mut term = ratatui::Terminal::new(backend).unwrap();
         let lines: Vec<ratatui::text::Line<'static>> = rows
             .iter()
-            .map(|r| crate::ui::render::spans::ansi_to_spans(r))
+            .map(|r| crate::ui::render::spans::ansi_to_spans(r).line)
             .collect();
         term.draw(|f| {
             f.render_widget(
