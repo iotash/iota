@@ -329,6 +329,7 @@ pub(crate) async fn run_interactive(
         (manager, part, events)
     };
 
+    crate::app::hyperlinks::set_urls(cfg.link_urls.unwrap_or_default());
     let seam: Arc<dyn TerminalSeam> = Arc::new(LiveTerminal {
         env: ctx.env.clone(),
         mouse: cfg.mouse.unwrap_or(true),

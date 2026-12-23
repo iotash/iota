@@ -302,6 +302,7 @@ pub(crate) fn markdown_blocks(md: &str) -> Vec<crate::ui::block::Block> {
         RenderOptions {
             color: false,
             code_theme: CodeTheme::Monokai,
+            hide_link_urls: false,
         },
     );
     w.write(md.as_bytes());
@@ -365,6 +366,7 @@ impl Streamed {
             RenderOptions {
                 color,
                 code_theme: CodeTheme::Monokai,
+                hide_link_urls: false,
             },
         );
         Self { w, out }

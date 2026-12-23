@@ -17,6 +17,20 @@ All notable changes to iota are recorded here. The same notes, rendered, are at
   to know it is not a double-click, which still selects a word. A
   right-click copies the whole URL and says `copied https://…`. With
   `mouse: false` neither happens, and the hyperlinks are still there.
+- **A link shows only its text where the terminal supports hyperlinks.**
+  `docs` instead of `docs (https://example.com/…)` in Ghostty, iTerm2,
+  kitty, WezTerm, Alacritty, foot, Windows Terminal, GNOME Terminal and
+  VS Code. The address stays visible everywhere else, in tmux and screen,
+  with `NO_COLOR`, for a link that is not `http`, `https` or `mailto`, and
+  when the text looks like a different address.
+  `FORCE_HYPERLINK=1` or `0` overrides the detection.
+- **`link_urls: always`** in `~/.iota.yaml` or a project's `.iota.yaml`
+  shows every link's address in every terminal. The default is `auto`.
+
+### Changed
+
+- **A link whose text is its address shows it once**, not
+  `https://a.com (https://a.com)`.
 
 ### Fixed
 
@@ -24,6 +38,7 @@ All notable changes to iota are recorded here. The same notes, rendered, are at
   such as `https://en.wikipedia.org/wiki/Rust_(language)`, is read whole
   instead of being cut at the first `)`, and a title
   (`[text](https://a.com "title")`) is no longer part of the address.
+- **A link in a table's header row is a link**, not `[text](url)`.
 - **A long link in a table cell or a quote no longer runs on.** Where the
   link wrapped, its hyperlink covered the padding, the borders and the
   neighbouring cells too, in what iota writes to the scrollback.

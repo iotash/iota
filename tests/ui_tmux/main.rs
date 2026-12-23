@@ -94,7 +94,7 @@
 //! | `62-resume-reassert.sh` | tui-resume-reassert | — (iota under the pane's shell stopped from outside — `kill -STOP`, nothing handed back — and continued: `fg` repaints the alternate screen whole over the shell's line, the draft kept, bracketed paste on, keys reaching the composer without an Enter; `bg` writes nothing, the next read stops it (`SIGTTIN`), and `fg` takes the terminal back the same way) |
 //! | `63-program-resume.sh` | program-resume | — (`OSC7577_TOKEN` in the pane's shell, the bytes off `pipe-pane`: no report before the first saved turn, then one, decoding to `iota resume <the banner's id>` in the pane's directory, iota's pid, the mac verified; Ctrl+D writes `clear=1`, the token never written; a second chat's report, then `kill-server` (SIGHUP) writes no withdrawal; the reported argv run as a terminal would — bare `iota` on PATH, the reported directory — brings the session back with its question, and again after that run is SIGKILLed) |
 //! | `64-job-events.sh` | TUI-VERIFY §8.10, X-124 | — (a background job's end as an event of the activity group: mid-turn, its `✓ job b1 · …` row in the running widget with the detail `1 tool · 1 job` and the group's one summary `◇ ran 1 tool in 2s · job b1 finished`; idle, the job's own dim line above the reply; failed, the red `✗ job b3 · exit 3 after …` row alone; killed from the Kill tab, the dim `◇ job b4 · killed · …`; never the bracket headline) |
-//! | `65-hyperlinks.sh` | TUI-VERIFY §4c.11, X-125 | — (OSC 8 on a link's cells, wrapped and wide ones too, in the pane and through a tmux client; a click opens, a right-click copies the URL, a drag, a double-click and a `file:` link do neither; `mouse: false`, `NO_COLOR`) |
+//! | `65-hyperlinks.sh` | TUI-VERIFY §4c.11, X-125 | — (OSC 8 on a link's cells, wrapped and wide ones too, in the pane and through a tmux client; a click opens, a right-click copies the URL, a drag, a double-click and a `file:` link do neither; `mouse: false`, `NO_COLOR`; the address hidden under `FORCE_HYPERLINK=1` alone, back with `link_urls: always`) |
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -855,7 +855,8 @@ fn tmux_job_events() {
 
 /// TUI-VERIFY §4c.11 (DIVERGENCES X-125) — a markdown link is an OSC 8 hyperlink on its cells, in the pane
 /// and in the terminal a tmux client runs in; a click opens it through `$BROWSER`, a right-click copies
-/// its URL, a drag, a double-click and a `file:` link do neither; `mouse: false` and `NO_COLOR`.
+/// its URL, a drag, a double-click and a `file:` link do neither; `mouse: false` and `NO_COLOR`; the address
+/// is shown in tmux, not with `FORCE_HYPERLINK=1`, and again with `link_urls: always`.
 #[test]
 fn tmux_hyperlinks() {
     run_scenario("65-hyperlinks.sh");

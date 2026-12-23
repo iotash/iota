@@ -16,8 +16,11 @@
 //! already, and the renderer cannot see whether the paragraph goes on). `styled == false` + a plain base emits plain runs
 //! verbatim, keeping top-level output byte-identical.
 
+use crate::app::browser::is_web;
+use crate::markdown::RenderOptions;
 use crate::markdown::link::hyperlink;
 use crate::markdown::style::Style;
+use crate::text::ansi::strip_ansi;
 
 /// Faint decoration style (Go mdDim): quote bars, bullets, rules, URLs.
 pub(crate) const DIM: Style = Style {
@@ -43,7 +46,8 @@ fn heading_style(level: usize) -> Style {
 /// heading (markers dropped, styled by level, inline constructs composed on top),
 /// horizontal rule (dim, original untrimmed line), stray list-marker fallback, else
 /// inline highlighting.
-pub(crate) fn highlight_line(line: &str, color: bool) -> String {
+pub(crate) fn highlight_line(line: &str, opts: RenderOptions) -> String {
+    let color = opts.color;
     let trimmed = line.trim();
 
     // Heading: ## Title → drop the # markers, style the text by level.
@@ -51,7 +55,7 @@ pub(crate) fn highlight_line(line: &str, color: bool) -> String {
         let level = trimmed.chars().take_while(|c| *c == '#').count();
         let rest = &trimmed[level..];
         if let Some(text) = rest.strip_prefix(' ') {
-            return render_inline(text.trim(), heading_style(level), true, color);
+            return render_inline(text.trim(), heading_style(level), true, opts);
         }
     }
 
@@ -66,22 +70,22 @@ pub(crate) fn highlight_line(line: &str, color: bool) -> String {
         return format!(
             "{}{}",
             render_list_marker(marker, color),
-            highlight_inline(rest, color)
+            highlight_inline(rest, opts)
         );
     }
 
-    highlight_inline(line, color)
+    highlight_inline(line, opts)
 }
 
 /// highlightInline twin (markdown.go:474-477): inline styling under a plain base.
-pub(crate) fn highlight_inline(line: &str, color: bool) -> String {
-    render_inline(line, Style::default(), false, color)
+pub(crate) fn highlight_inline(line: &str, opts: RenderOptions) -> String {
+    render_inline(line, Style::default(), false, opts)
 }
 
 /// renderInline twin (markdown.go:490-635). See the module doc for the composition and
 /// precedence laws; `styled` says whether `base` carries attributes (a plain run under
 /// a plain base is emitted verbatim).
-pub(crate) fn render_inline(line: &str, base: Style, styled: bool, color: bool) -> String {
+pub(crate) fn render_inline(line: &str, base: Style, styled: bool, opts: RenderOptions) -> String {
     fn flush(out: &mut String, plain: &mut String, base: Style, styled: bool, color: bool) {
         if plain.is_empty() {
             return;
@@ -94,22 +98,17 @@ pub(crate) fn render_inline(line: &str, base: Style, styled: bool, color: bool) 
         plain.clear();
     }
 
+    let color = opts.color;
     let runes: Vec<char> = line.chars().collect();
     let mut out = String::new();
     let mut plain = String::new();
     let mut i = 0;
 
     while i < runes.len() {
-        // Link: [text](url) → styled text, brackets hidden, URL dimmed.
-        if let Some(Link { text, url, end }) = find_link(&runes, i) {
+        if let Some(link) = find_link(&runes, i) {
             flush(&mut out, &mut plain, base, styled, color);
-            out.push_str(&hyperlink(
-                &url,
-                &render_inline(&text, base.fg(6).underline(), true, color),
-                color,
-            ));
-            out.push_str(&base.faint().render(&format!(" ({url})"), color));
-            i = end;
+            out.push_str(&render_link(&link, base, opts));
+            i = link.end;
             continue;
         }
 
@@ -178,7 +177,7 @@ pub(crate) fn render_inline(line: &str, base: Style, styled: bool, color: bool) 
         {
             let inner: String = runes[i + 3..end].iter().collect();
             flush(&mut out, &mut plain, base, styled, color);
-            out.push_str(&render_inline(&inner, base.bold().italic(), true, color));
+            out.push_str(&render_inline(&inner, base.bold().italic(), true, opts));
             i = end + 3;
             continue;
         }
@@ -190,7 +189,7 @@ pub(crate) fn render_inline(line: &str, base: Style, styled: bool, color: bool) 
         {
             let inner: String = runes[i + 2..end].iter().collect();
             flush(&mut out, &mut plain, base, styled, color);
-            out.push_str(&render_inline(&inner, base.bold(), true, color));
+            out.push_str(&render_inline(&inner, base.bold(), true, opts));
             i = end + 2;
             continue;
         }
@@ -200,7 +199,7 @@ pub(crate) fn render_inline(line: &str, base: Style, styled: bool, color: bool) 
         {
             let inner: String = runes[i + 2..end].iter().collect();
             flush(&mut out, &mut plain, base, styled, color);
-            out.push_str(&render_inline(&inner, base.bold(), true, color));
+            out.push_str(&render_inline(&inner, base.bold(), true, opts));
             i = end + 2;
             continue;
         }
@@ -216,7 +215,7 @@ pub(crate) fn render_inline(line: &str, base: Style, styled: bool, color: bool) 
         {
             let inner: String = runes[i + 1..end].iter().collect();
             flush(&mut out, &mut plain, base, styled, color);
-            out.push_str(&render_inline(&inner, base.italic(), true, color));
+            out.push_str(&render_inline(&inner, base.italic(), true, opts));
             i = end + 1;
             continue;
         }
@@ -230,7 +229,7 @@ pub(crate) fn render_inline(line: &str, base: Style, styled: bool, color: bool) 
         {
             let inner: String = runes[i + 1..end].iter().collect();
             flush(&mut out, &mut plain, base, styled, color);
-            out.push_str(&render_inline(&inner, base.italic(), true, color));
+            out.push_str(&render_inline(&inner, base.italic(), true, opts));
             i = end + 1;
             continue;
         }
@@ -243,51 +242,95 @@ pub(crate) fn render_inline(line: &str, base: Style, styled: bool, color: bool) 
     out
 }
 
-/// stripInlineMarkdown twin (markdown.go:639-691): removes `` ` ``, `**`, `__`, `*`,
-/// `_` pairs and resolves backslash escapes (same close-finding rules as the renderer, no
-/// styling; autolinks and math spans kept verbatim) — used for table header cells and
-/// cell width measurement.
-pub(crate) fn strip_inline_markdown(line: &str) -> String {
-    let runes: Vec<char> = line.chars().collect();
-    let mut out = String::new();
-    let mut i = 0;
+/// A link: its text styled inside the OSC 8, the brackets hidden, then — unless [`shows_url`] says
+/// the text is enough — ` (url)` dimmed. A text written exactly as the address is shown as it is.
+fn render_link(link: &Link, base: Style, opts: RenderOptions) -> String {
+    let Link { text, url, .. } = link;
+    let style = base.fg(6).underline();
+    let text = if text == url {
+        style.render(url, opts.color)
+    } else {
+        render_inline(text, style, true, opts)
+    };
+    let mut out = hyperlink(url, &text, opts.color);
+    if shows_url(&strip_ansi(&text), url, opts) {
+        out.push_str(&base.faint().render(&format!(" ({url})"), opts.color));
+    }
+    out
+}
 
+/// Whether a link's address is shown after its visible `text` (DIVERGENCES X-125). Never when the
+/// text is the address. It is left out only where the terminal shows the hyperlink
+/// ([`RenderOptions::hide_link_urls`], and color, without which there is none), a click opens it and
+/// a right-click copies it ([`is_web`]), and the text does not name an address of its own, which
+/// would pass for the one the link goes to.
+fn shows_url(text: &str, url: &str, opts: RenderOptions) -> bool {
+    text != url && !(opts.color && opts.hide_link_urls && is_web(url) && !names_a_url(text))
+}
+
+/// Whether `text` has a web address in it: a scheme or `www.`, wherever it stands.
+fn names_a_url(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    ["://", "mailto:", "www."].iter().any(|s| text.contains(s))
+}
+
+/// A table header cell: bold, its markers dropped rather than styled (Go stripInlineMarkdown,
+/// markdown.go:639-691: `` ` ``, `**`, `__`, `*`, `_` pairs; the same close-finding rules and escapes
+/// as [`render_inline`], autolinks and math spans kept verbatim), its links rendered like any other.
+pub(crate) fn highlight_header(line: &str, opts: RenderOptions) -> String {
+    let runes: Vec<char> = line.chars().collect();
+    let (mut out, mut plain) = (String::new(), String::new());
+    header_into(&runes, &mut out, &mut plain, opts);
+    out.push_str(&Style::default().bold().render(&plain, opts.color));
+    out
+}
+
+/// [`highlight_header`]'s walk over `runes`: `plain` gathers the text not yet written to `out`.
+fn header_into(runes: &[char], out: &mut String, plain: &mut String, opts: RenderOptions) {
+    let mut i = 0;
     while i < runes.len() {
+        if let Some(link) = find_link(runes, i) {
+            let bold = Style::default().bold();
+            out.push_str(&bold.render(&std::mem::take(plain), opts.color));
+            out.push_str(&render_link(&link, bold, opts));
+            i = link.end;
+            continue;
+        }
         if runes[i] == '`'
-            && let Some(end) = find_close(&runes, i + 1, '`')
+            && let Some(end) = find_close(runes, i + 1, '`')
         {
-            out.extend(&runes[i + 1..end]);
+            plain.extend(&runes[i + 1..end]);
             i = end + 1;
             continue;
         }
-        if let Some(end) = find_autolink(&runes, i) {
-            out.extend(&runes[i..end]);
+        if let Some(end) = find_autolink(runes, i) {
+            plain.extend(&runes[i..end]);
             i = end;
             continue;
         }
-        if let Some((_, end)) = find_inline_math(&runes, i) {
-            out.extend(&runes[i..end]); // a math span keeps its body verbatim
+        if let Some((_, end)) = find_inline_math(runes, i) {
+            plain.extend(&runes[i..end]); // a math span keeps its body verbatim
             i = end;
             continue;
         }
-        if let Some(c) = escaped_at(&runes, i) {
-            out.push(c);
+        if let Some(c) = escaped_at(runes, i) {
+            plain.push(c);
             i += 2;
             continue;
         }
         if runes[i] == '*'
             && runes.get(i + 1) == Some(&'*')
-            && let Some(end) = find_double_close(&runes, i + 2, '*')
+            && let Some(end) = find_double_close(runes, i + 2, '*')
         {
-            out.extend(&runes[i + 2..end]);
+            header_into(&runes[i + 2..end], out, plain, opts);
             i = end + 2;
             continue;
         }
         if runes[i] == '_'
             && runes.get(i + 1) == Some(&'_')
-            && let Some(end) = find_double_close(&runes, i + 2, '_')
+            && let Some(end) = find_double_close(runes, i + 2, '_')
         {
-            out.extend(&runes[i + 2..end]);
+            header_into(&runes[i + 2..end], out, plain, opts);
             i = end + 2;
             continue;
         }
@@ -295,10 +338,10 @@ pub(crate) fn strip_inline_markdown(line: &str) -> String {
             && i + 1 < runes.len()
             && runes[i + 1] != '*'
             && runes[i + 1] != ' '
-            && let Some(end) = find_close_unescaped(&runes, i + 1, '*')
+            && let Some(end) = find_close_unescaped(runes, i + 1, '*')
             && end > i + 1
         {
-            out.extend(&runes[i + 1..end]);
+            header_into(&runes[i + 1..end], out, plain, opts);
             i = end + 1;
             continue;
         }
@@ -307,17 +350,16 @@ pub(crate) fn strip_inline_markdown(line: &str) -> String {
             && runes[i + 1] != '_'
             && runes[i + 1] != ' '
             && (i == 0 || runes[i - 1].is_whitespace())
-            && let Some(end) = find_close_unescaped(&runes, i + 1, '_')
+            && let Some(end) = find_close_unescaped(runes, i + 1, '_')
             && end > i + 1
         {
-            out.extend(&runes[i + 1..end]);
+            header_into(&runes[i + 1..end], out, plain, opts);
             i = end + 1;
             continue;
         }
-        out.push(runes[i]);
+        plain.push(runes[i]);
         i += 1;
     }
-    out
 }
 
 /// First `delim` at or after `start` (Go findClose; `None` = -1).
@@ -652,7 +694,16 @@ mod tests {
     use super::{
         find_inline_math, highlight_inline, highlight_line, is_list_line, split_list_marker,
     };
+    use crate::markdown::{CodeTheme, RenderOptions};
     use crate::text::ansi::strip_sgr;
+
+    fn opts(color: bool) -> RenderOptions {
+        RenderOptions {
+            color,
+            code_theme: CodeTheme::Monokai,
+            hide_link_urls: false,
+        }
+    }
 
     // Go: internal/markdown/markdown_test.go:370
     #[test]
@@ -666,7 +717,7 @@ mod tests {
             ("  - nested", "  • nested"),
         ];
         for (input, want) in cases {
-            let got = strip_sgr(&highlight_line(input, true));
+            let got = strip_sgr(&highlight_line(input, opts(true)));
             assert_eq!(got, want, "highlight_line({input:?}) visible");
         }
     }
@@ -676,7 +727,7 @@ mod tests {
     #[test]
     fn test_inline_math_leaves_display_fence() {
         for input in ["$$x$$", "$$x^2$$", "$$a + b$$", "$$"] {
-            let got = highlight_inline(input, false);
+            let got = highlight_inline(input, opts(false));
             assert!(
                 got.contains("$$"),
                 "inline path ate the display fence: {input:?} -> {got:?}"

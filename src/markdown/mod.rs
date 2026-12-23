@@ -67,6 +67,9 @@ pub struct RenderOptions {
     pub color: bool,
     /// The code theme of the syntect highlighter.
     pub code_theme: CodeTheme,
+    /// Whether a link may be shown as its text alone (`app::hyperlinks`). Only with `color`, which its
+    /// OSC 8 needs, and only a link that loses nothing by it is (`inline`'s `shows_url`).
+    pub hide_link_urls: bool,
 }
 
 /// Spacing-state classification of the last emitted unit (Go mdUnit).
@@ -245,11 +248,11 @@ impl Writer {
             self.emit_blank();
         } else if is_block_line(line) {
             self.begin_block();
-            let styled = highlight_line(line, self.opts.color);
+            let styled = highlight_line(line, self.opts);
             self.sink.write(&format!("{styled}\n"));
             self.end_block();
         } else {
-            let styled = highlight_line(line, self.opts.color);
+            let styled = highlight_line(line, self.opts);
             self.emit_text(&styled);
         }
     }
@@ -389,7 +392,8 @@ impl Sink for PlainSink {
 /// A Writer emitting plain rendered output to `w` at a fixed layout width — the
 /// piped/test shape. Renders with the Monokai theme and the process's
 /// color decision ([`crate::app::color::enabled`] — Go's `NewWriterTo` read `color.NoColor` the
-/// same way; a test process never decides, so it renders with color ON); callers needing
+/// same way; a test process never decides, so it renders with color ON), every link with its address;
+/// callers needing
 /// other options build [`Writer::new`] over their own [`Sink`].
 pub fn new_writer_to(w: Box<dyn std::io::Write + Send>, width: usize) -> Writer {
     Writer::new(
@@ -397,6 +401,7 @@ pub fn new_writer_to(w: Box<dyn std::io::Write + Send>, width: usize) -> Writer 
         RenderOptions {
             color: crate::app::color::enabled(),
             code_theme: CodeTheme::Monokai,
+            hide_link_urls: false,
         },
     )
 }

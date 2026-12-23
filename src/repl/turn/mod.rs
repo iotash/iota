@@ -778,6 +778,7 @@ impl Scaffold {
                 RenderOptions {
                     color: crate::app::color::enabled(),
                     code_theme: self.code_theme,
+                    hide_link_urls: crate::app::hyperlinks::hide_urls(),
                 },
             ),
             sink,

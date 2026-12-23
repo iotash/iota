@@ -16,17 +16,20 @@ use crate::provider::MODERATION_LEVELS;
 use crate::tool::sets::SET_NAMES;
 
 /// The top-level maps.
-const TOP_KEYS: [&str; 6] = [
+const TOP_KEYS: [&str; 7] = [
     "providers",
     "models",
     "agents",
     "mcp_servers",
     MOUSE,
+    LINK_URLS,
     crate::config::EDITOR,
 ];
 /// The top-level bool: whether the full screen captures the mouse. A terminal setting, not an agent's, so
 /// the audit keeps it out of the layers and the typed decode checks its value.
 const MOUSE: &str = "mouse";
+/// The top-level `auto`/`always`: when a link's address is shown. A terminal setting too.
+const LINK_URLS: &str = "link_urls";
 /// Every key a `providers.<name>` entry accepts — the ENDPOINT.
 const PROVIDER_KEYS: [&str; 3] = ["type", "key", "url"];
 /// Every key a `models.<name>` entry accepts.
@@ -496,7 +499,7 @@ mod tests {
         );
         assert_eq!(
             check("agnets:\n  a: {}\n"),
-            "agnets: unknown top-level key (want providers:, models:, agents:, mcp_servers:, mouse:, editor:)"
+            "agnets: unknown top-level key (want providers:, models:, agents:, mcp_servers:, mouse:, link_urls:, editor:)"
         );
         assert_eq!(
             check("mcp_servers:\n  fs: {commadn: npx}\n"),

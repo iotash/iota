@@ -1,7 +1,9 @@
 //! Inline renderer goldens driven through the public Writer
 //! (`markdown_test.go`:429-471+ and the nesting/link/no-color suites).
 
-use crate::harness::{render_md, render_md_opts, render_md_raw, sgr_params, visible};
+use crate::harness::{
+    render_md, render_md_hiding, render_md_opts, render_md_raw, sgr_params, visible,
+};
 use iota::markdown::Style;
 use iota::markdown::hyperlink;
 
@@ -327,4 +329,111 @@ fn a_links_address_keeps_balanced_parentheses_and_drops_the_title() {
     assert_eq!(one_line(&render_md(open)), open);
     let open = "[x](http://a/(b)";
     assert_eq!(one_line(&render_md(open)), open);
+}
+
+// When a link's address is shown (DIVERGENCES X-125): `hidden` where the terminal shows hyperlinks,
+// `shown` everywhere else — an unsupported terminal, `link_urls: always`, NO_COLOR.
+#[test]
+fn a_links_address_is_hidden_only_where_a_click_gives_it_back() {
+    for (input, hidden, shown) in [
+        ("[docs](https://a.com/x)", "docs", "docs (https://a.com/x)"),
+        ("[docs](HTTP://a.com)", "docs", "docs (HTTP://a.com)"),
+        ("[mail](mailto:a@b.c)", "mail", "mail (mailto:a@b.c)"),
+        ("[a@b.c](mailto:a@b.c)", "a@b.c", "a@b.c (mailto:a@b.c)"),
+        // Not one the gestures act on.
+        (
+            "[the parser](src/parser.rs)",
+            "the parser (src/parser.rs)",
+            "the parser (src/parser.rs)",
+        ),
+        (
+            "[n](file:///tmp/n)",
+            "n (file:///tmp/n)",
+            "n (file:///tmp/n)",
+        ),
+        // The text is the address: once, everywhere, whatever markers it seems to hold.
+        (
+            "[https://a.com](https://a.com)",
+            "https://a.com",
+            "https://a.com",
+        ),
+        (
+            "[**https://a.com**](https://a.com)",
+            "https://a.com",
+            "https://a.com",
+        ),
+        (
+            "[https://a.com/__init__.py](https://a.com/__init__.py)",
+            "https://a.com/__init__.py",
+            "https://a.com/__init__.py",
+        ),
+        ("[src/a.rs](src/a.rs)", "src/a.rs", "src/a.rs"),
+    ] {
+        let raw = render_md_hiding(input, 80, true);
+        assert_eq!(one_line(&visible(&raw)), hidden, "{input:?}");
+        assert!(raw.contains("\x1b]8;;"), "the link is written: {raw:?}");
+        let raw = render_md_opts(input, 80, true);
+        assert_eq!(one_line(&visible(&raw)), shown, "{input:?}");
+        assert!(raw.contains("\x1b]8;;"), "the link is written: {raw:?}");
+        for plain in [
+            render_md_hiding(input, 80, false),
+            render_md_opts(input, 80, false),
+        ] {
+            assert_eq!(one_line(&plain), shown, "{input:?} without color");
+        }
+    }
+}
+
+// A text that names another address never stands in for the one the link goes to.
+#[test]
+fn a_text_that_looks_like_another_address_never_hides_the_real_one() {
+    for text in [
+        "https://bank.com",
+        "HTTPS://bank.com",
+        "www.bank.com",
+        "see https://bank.com/login",
+        "**https:**//bank.com",
+        "`www.bank.com`",
+        "ftp://bank.com",
+        "mailto:a@bank.com",
+        "https://evil.com/",
+    ] {
+        let raw = render_md_hiding(&format!("[{text}](https://evil.com)"), 80, true);
+        let shown = one_line(&visible(&raw));
+        assert!(shown.ends_with(" (https://evil.com)"), "{text}: {shown:?}");
+    }
+}
+
+// Everywhere a link is rendered, and measured by what is shown.
+#[test]
+fn every_block_follows_the_rule_and_is_laid_out_on_what_is_shown() {
+    let link = format!("[docs](https://a.com/{})", "x".repeat(60));
+    let url = format!("(https://a.com/{})", "x".repeat(60));
+    for src in [
+        format!("see {link}"),
+        format!("- item {link}\n  - nested {link}"),
+        format!("> quote {link}"),
+        format!("## Heading {link}"),
+        format!("**bold {link}**"),
+        format!("| h | i |\n|---|---|\n| {link} | b |"),
+        format!("| {link} | i |\n|---|---|\n| a | b |"),
+        format!("| **{link}** | i |\n|---|---|\n| a | b |"),
+    ] {
+        let hidden = render_md_hiding(&src, 200, true);
+        assert!(hidden.contains("\x1b]8;;https://a.com/"), "{hidden:?}");
+        let hidden = visible(&hidden);
+        assert!(hidden.contains("docs"), "{hidden}");
+        assert!(!hidden.contains("a.com"), "{hidden}");
+        let shown = visible(&render_md_opts(&src, 200, true));
+        assert!(shown.contains(&format!("docs {url}")), "{shown}");
+    }
+    // A column is as wide as the text it shows, in the header and below it.
+    let src = format!("| {link} | i |\n|---|---|\n| {link} | b |");
+    assert_eq!(
+        visible(&render_md_hiding(&src, 80, true)),
+        "┌──────┬─────┐\n│ docs │ i   │\n├──────┼─────┤\n│ docs │ b   │\n└──────┴─────┘\n"
+    );
+    // A list item that fits by its text does not wrap.
+    let item = visible(&render_md_hiding(&format!("- see {link} now"), 20, true));
+    assert_eq!(item, "• see docs now\n");
 }

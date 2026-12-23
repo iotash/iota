@@ -97,6 +97,22 @@ editor: code --wait   # split as a shell would; the draft's file is added last
 Only your own file (or `-c`) may set it; a repository's `.iota.yaml` cannot.
 When iota writes the key it replaces that one line, so a comment on it is lost.
 
+### Links (`link_urls:`)
+
+In a terminal known to support hyperlinks (Ghostty, iTerm2, kitty, WezTerm,
+Alacritty, foot, Windows Terminal, GNOME Terminal, VS Code), a link in an answer
+shows only its text: click it to open it, right-click it to copy its address.
+Elsewhere, and in tmux and screen, the address follows the text. To see it
+everywhere:
+
+```yaml
+link_urls: always   # the default is auto
+```
+
+`FORCE_HYPERLINK=1` tells iota that the terminal does support hyperlinks (tmux
+with `terminal-features ',*:hyperlinks'`, say), `FORCE_HYPERLINK=0` that it does
+not.
+
 ### A repository's own `.iota.yaml`
 
 iota reads `~/.iota.yaml`, then the `.iota.yaml` (or `.iota.yml`) of the

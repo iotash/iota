@@ -1,6 +1,6 @@
 //! What the process learns ONCE at its edge and injects everywhere: program identity and the process-level
 //! directories (internal/app/app.go plus the `os.UserCacheDir`/`os.TempDir` rules) here, the environment seams
-//! and `${var}` expansion in `env`, the user's browser in `browser`, the color decision in `color`, the `IOTA_LOG` tap in `diag`, the atomic file
+//! and `${var}` expansion in `env`, the user's browser in `browser`, the color decision in `color`, whether a link may be shown as its text alone in `hyperlinks`, the `IOTA_LOG` tap in `diag`, the atomic file
 //! writer in `fs`, and the lexical path helpers in `paths`.
 
 pub mod browser;
@@ -8,6 +8,7 @@ pub mod color;
 pub mod diag;
 pub mod env;
 pub mod fs;
+pub mod hyperlinks;
 pub(crate) mod paths;
 pub mod protected;
 #[cfg(test)]

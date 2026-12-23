@@ -47,11 +47,10 @@ impl Fragment {
     /// included), each with what a copy needs to know about it ([`Line`]).
     pub fn laid(&self, width: usize) -> Vec<Line> {
         let width = if width == 0 { 80 } else { width };
-        let color = self.opts.color;
         match &self.src {
             Source::Code(code) => indent_code(code, width),
-            Source::Table { rows, seps } => render_table(rows, seps, width, color),
-            Source::List { items, loose } => render_list(items, *loose, color, width),
+            Source::Table { rows, seps } => render_table(rows, seps, width, self.opts),
+            Source::List { items, loose } => render_list(items, *loose, self.opts, width),
             Source::Quote(body) => render_quote(body, width, self.opts),
             Source::Math(src) => render_math(src, width),
         }
@@ -95,6 +94,7 @@ mod tests {
     const PLAIN: RenderOptions = RenderOptions {
         color: false,
         code_theme: CodeTheme::Monokai,
+        hide_link_urls: false,
     };
 
     /// Each line as (text, join, skip, pad).

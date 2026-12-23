@@ -262,6 +262,33 @@ crossterm 0.29 默认的 unix 事件源（mio、边沿触发）有两处会让�
 - **为什么不是 `CellDiffOption::ForcedWidth`**（Codex 的做法：把 OSC 8 塞进格子的符号里，再声明它的宽度）：那样每个格子都带一份 URL——长链接的字节数是格数 × URL 长度——还要自己处理宽字符的第二列。分段写只要一份，宽度仍归 ratatui 管。
 - `mouse: false` 时照样写 OSC 8（终端自己的点击可用），只是没有手势；`NO_COLOR` 下没有链接。
 
+### 什么时候只显示文字（link-url-display，owner 2026-12-23，X-125）
+
+终端支持超链接时，链接只显示它的文字；否则显示 `text (url)`。决定的只是**看得见的文字**：OSC 8 写不写和以前一样（有颜色就写，不支持的终端会忽略它），单击和右键也不变。
+
+URL 只在下面**全部**成立时才藏起来（`markdown/inline.rs` 的 `shows_url`，一处判断）：
+
+1. 已知终端支持超链接（下面的探测），并且有颜色；
+2. `link_urls` 是 `auto`（默认）；
+3. 链接是应用内手势管得到的那种（`is_web`：`http`、`https`、`mailto`）——藏掉的地址，单击能打开、右键能拿回来；所以 `[the parser](src/parser.rs)` 在哪里都带着地址；
+4. 文字本身不像另一个网址（里面有 `scheme://`、`mailto:` 或 `www.`）：`[https://bank.com](https://evil.com)` 在每个终端都显示真正的地址。
+
+文字就是 URL 时，任何情况下都只显示一次（`always` 和 `NO_COLOR` 也一样）。段落、标题、列表、引用、表格（**表头也是**：以前表头里的链接原样显示成 `[text](url)`）、流式输出、resume 回放、Ctrl+O 和退出时的写出都走这一处；表格列宽和折行按显示出来的内容量。`-m` 和 `/export` 不经过它。
+
+**探测**（`app/hyperlinks.rs`，和 `ColorMode::detect` 一起在 `main` 里判定一次，只看环境变量），按顺序：
+
+1. `FORCE_HYPERLINK=1` / `=0`：用户说了算；别的值等于没设；
+2. tmux、screen（`TMUX`、`STY`、`TERM=tmux*`/`screen*`）：不支持。它们转不转发要看配置，而外层终端的变量会漏进 pane，所以先于下一步判断；不去问 tmux；
+3. `TERM_PROGRAM`：设了就只看它（别的终端留下的变量不算数）。Ghostty、WezTerm、kitty、Alacritty、foot 支持；iTerm2 ≥ 3.1、VS Code ≥ 1.72，读不到版本就当不支持（它们总会设 `TERM_PROGRAM_VERSION`）；其他的，包括 Terminal.app，不支持；
+4. 没有 `TERM_PROGRAM`：`KITTY_WINDOW_ID`、`ALACRITTY_WINDOW_ID`、`WT_SESSION`，或 `TERM` 是 Ghostty / kitty / WezTerm / Alacritty / foot 自己的名字（`ssh` 只带得走 `TERM`）：支持。这些不给版本，最低版本（kitty 0.19、Alacritty 0.11、foot 1.7、Windows Terminal 1.4）都是几年前的，当作满足；`VTE_VERSION` 要 0.50.4 以上的 0.50.x，或 0.52.2 以上；
+5. 其他：不支持。认错成"支持"会让地址从屏幕上消失，认错成"不支持"只是多显示一个地址，所以拿不准就不藏。
+
+做法和 Qwen Code（`osc8.ts`）、Pi（`terminal-image.ts`）一样：环境变量白名单，复用器先判。
+
+### 链接的地址怎么读
+
+`find_link`（`markdown/inline.rs`）是唯一读链接的地方，正文和表头都用它；OSC 8 的目标、显示的 URL、单击打开和右键复制的是同一个值。按 CommonMark §6.3：成对的括号是地址的一部分（`…/Rust_(language)`），括号不成对就不是链接（原样显示）；地址后面的标题（`"…"`、`'…'`、`(…)`）不算地址。
+
 ## 应用内选择（`render/selection.rs`）
 
 - **点是缓冲里的格，不是屏幕的格**：(行号, 折行内第几行, 显示列)。块号按提交编号，所以 20 万块上限丢旧块不移动它；新输出到来时选择留在原文上。resize 换了折行，选择清掉。
@@ -303,6 +330,8 @@ crossterm 0.29 默认的 unix 事件源（mio、边沿触发）有两处会让�
 ## 关闭开关（`mouse: false`）
 
 `~/.iota.yaml`（或项目的 `.iota.yaml`）顶层 `mouse: false`。之前没有任何 UI 设置项，这是最小的那一个：顶层标量，和 `providers:` 等并列，YAML 1.1 布尔，栈里最后一个写它的文件说了算。关了之后**一个鼠标序列都不写**（不请求也不"关闭"），终端自己的选择照旧，跨屏选择先 Ctrl+O 写出。**滚轮归终端，但终端拿它做什么不由 iota 决定**：tmux 3.8 在 alt 屏里什么也不做（L4 47 断言了：不进 copy mode、不变成 ↑↓）；不少终端默认在 alt 屏里把滚轮变成 ↑/↓——iTerm2 的 "scroll wheel sends arrow keys in alternate screen mode"、Terminal.app、WezTerm 的 alternate scroll——而 ↑/↓ 在空 composer 上会翻输入历史（X-89），这正是 X-102 不用 1007 的理由。这些终端里 `mouse: false` 的滚轮会翻历史而不是滚对话；**没验证**（这里没有图形终端），列在 TUI-VERIFY §4c.7。键盘滚动不受影响。会话选择器（`iota resume`）同样遵守。
+
+另一个同类设置是 `link_urls: auto | always`（见上文"什么时候只显示文字"）：同样是顶层标量，栈里最后一个写它的文件说了算；`always` 在每个终端都显示链接的地址。
 
 ## surface 占视口（C13）
 

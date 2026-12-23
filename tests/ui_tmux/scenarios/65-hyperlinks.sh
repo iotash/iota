@@ -10,7 +10,11 @@
 #   C. a click opens the link: `$BROWSER` (a stub) gets the URL as one argument, `&` and all;
 #   D. a right-click copies the whole URL and the notice row says `copied https://…`;
 #   E. `mouse: false`: no reporting is asked for, the hyperlinks are still written;
-#   F. `NO_COLOR`: no hyperlink is written.
+#   F. `NO_COLOR`: no hyperlink is written, the address is shown.
+#   G. `FORCE_HYPERLINK=1`: the web links show their text alone, still hyperlinks a right-click
+#      copies, the `file:` link keeps its address; the write-out (Ctrl+O) and a resumed session the
+#      same. (A to F are the default in tmux: `text (url)`, whatever terminal the suite runs in.)
+#   H. `link_urls: always` with `FORCE_HYPERLINK=1`: the address is back.
 # shellcheck source=../lib.sh
 . "${TMUX_LIB:?}"
 
@@ -28,7 +32,7 @@ for tool in pbcopy wl-copy; do
 done
 printf '#!/bin/sh\nprintf "%%s|%%s\\n" "$#" "$1" >>"%s"\n' "$OPENED" >"$SCEN_TMP/bin/browser"
 chmod +x "$SCEN_TMP"/bin/*
-BASE_ENV="-u SSH_CONNECTION -u SSH_TTY -u SSH_CLIENT PATH=$SCEN_TMP/bin:$PATH BROWSER=$SCEN_TMP/bin/browser"
+BASE_ENV="-u FORCE_HYPERLINK -u SSH_CONNECTION -u SSH_TTY -u SSH_CLIENT PATH=$SCEN_TMP/bin:$PATH BROWSER=$SCEN_TMP/bin/browser"
 IOTA_ENV="$BASE_ENV"
 
 DOCS='https://example.com/docs?a=1&b=2'
@@ -143,12 +147,13 @@ check "…and nothing more was opened" "$(wc -l <"$OPENED" | tr -d ' ')" 1
 
 # --- E. mouse: false --------------------------------------------------------------------------------
 tmo kill-server >/dev/null 2>&1 || true
-CONFIG_BODY="providers:
+MOCK_CONFIG="providers:
   mock: {type: openai, key: test, url: \"http://127.0.0.1:$IOTA_PORT\"}
 models:
   m: mock:fake
 agents:
-  default: {model: m, choices: [m]}
+  default: {model: m, choices: [m]}"
+CONFIG_BODY="$MOCK_CONFIG
 mouse: false"
 start 60 30 || finish
 settle || miss "the run with the mouse off never settled"
@@ -163,5 +168,46 @@ start 60 30 || finish
 settle || miss "the run without colors never settled"
 ask
 check "NO_COLOR: no hyperlink" "$(pane_e | grep -c ']8;' | tr -d ' ')" 0
+if _vis_has "See the docs ($DOCS) now."; then ok "NO_COLOR: the address is shown"; else bad "NO_COLOR: the address is not shown"; dump_pane; fi
+
+# --- G. FORCE_HYPERLINK=1 ----------------------------------------------------------------------------
+# text_alone <what> — the visible screen has each web link's text alone, and the file link's address.
+text_alone() {
+    if _vis_has 'See the docs now.'; then ok "$1: the text alone"; else bad "$1: the text is not alone"; dump_pane; fi
+    check "$1: no web address on screen" "$(cap | grep -c 'example.com' | tr -d ' ')" 0
+    if _vis_has 'notes (file:///tmp/notes.txt)'; then ok "$1: the file link keeps its address"; else bad "$1: the file link lost its address"; dump_pane; fi
+}
+IOTA_ENV="$BASE_ENV FORCE_HYPERLINK=1"
+start 60 30 || finish
+settle || miss "the forced run never settled"
+ask
+text_alone "forced"
+check "forced: the hyperlink is there" "$(pane_e | linked "$DOCS")" "the docs"
+: >"$CLIP"
+gesture 2 6 "$(row_of 'See the docs')" M 2 6 "$(row_of 'See the docs')" m
+_poll_until 100 _clip_is "$DOCS" || miss "the right-click never copied the hidden address"
+check "forced: a right-click copies the hidden address" "$(cat "$CLIP")" "$DOCS"
+key C-o
+_poll_until 100 _alt_is 0 || miss "Ctrl+O never wrote the conversation out"
+text_alone "written out"
+key C-o
+_poll_until 100 _alt_is 1 || miss "the way back was never taken"
+session="$(find "$SCEN_HOME/.iota/sessions" -name meta.json -exec ls -t {} + | head -1)"
+key C-d
+_exited() { server_gone || pane_dead; }
+_poll_until 100 _exited || miss "Ctrl+D did not end the forced run"
+start 60 30 resume "$(basename "$(dirname "$session")")" || finish
+wait_vis 'LINKEND' || miss "the resumed reply never came"
+settle || miss "the resumed run never settled"
+text_alone "resumed"
+
+# --- H. link_urls: always ----------------------------------------------------------------------------
+CONFIG_BODY="$MOCK_CONFIG
+link_urls: always"
+start 60 30 || finish
+settle || miss "the run with link_urls: always never settled"
+ask
+if _vis_has "See the docs ($DOCS) now."; then ok "link_urls: always: the address is shown"; else bad "link_urls: always: the address is not shown"; dump_pane; fi
+check "…and the hyperlink is still there" "$(pane_e | linked "$DOCS")" "the docs"
 
 finish

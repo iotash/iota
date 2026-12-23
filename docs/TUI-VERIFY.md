@@ -280,11 +280,16 @@ parses them). The GUI terminals are not drivable from the test runner: tick thes
       wrapped CJK one, after a scroll too), in the pane and in the terminal of a tmux client with
       `terminal-features ',*:hyperlinks'`; a click opens it through `$BROWSER`, a right-click copies
       its URL (`copied https://…`), a drag, a double-click and a `file:` link open nothing; with
-      `mouse: false` it is still written, with `NO_COLOR` it is not.
+      `mouse: false` it is still written, with `NO_COLOR` it is not. The address is shown after the
+      text in tmux by default, with `link_urls: always` and with `NO_COLOR`; with
+      `FORCE_HYPERLINK=1` the text stands alone, live, in Ctrl+O's write-out and after a resume,
+      except for the `file:` link.
 - [ ] **4c.12** Ghostty and iTerm2, a real mouse: hovering a link with ⌘ held underlines all of it,
       a wrapped one as well; a plain click opens it about half a second later and ONCE; a
       right-click copies the URL and no menu of the terminal's covers it; ⌘-click — say whether the
       terminal opens it, iota does, or both.
+- [ ] **4c.13** Outside tmux, `[docs](https://example.com)` in Ghostty and iTerm2 shows `docs` alone,
+      in Terminal.app `docs (https://example.com)`; with `link_urls: always` Ghostty shows both.
 
 ## 5. Window title (the title stack)
 

@@ -2171,14 +2171,70 @@ fn a_clicked_link_waits_for_a_second_press() {
     assert!(s.take_due(due).is_empty(), "a double-click opens nothing");
 }
 
-/// The rows the markdown renderer writes for `src`.
-fn markdown_rows(src: &str) -> Vec<String> {
+/// The rows the markdown renderer writes for `src`, its links' addresses hidden where they may be
+/// (`hide`: what `app::hyperlinks` decides).
+fn markdown_rows(src: &str, hide: bool) -> Vec<String> {
+    use crate::markdown::{CodeTheme, Fragment, RenderOptions, Sink, Writer};
+    struct Text(SharedBuf);
+    impl Sink for Text {
+        fn write(&mut self, rendered: &str) {
+            std::io::Write::write_all(&mut self.0, rendered.as_bytes()).unwrap();
+        }
+        fn write_block(&mut self, block: Fragment) {
+            let text = block.render(self.width());
+            self.write(&text);
+        }
+        fn width(&self) -> usize {
+            80
+        }
+    }
     let out = SharedBuf::default();
-    let mut w = crate::markdown::new_writer_to(Box::new(out.clone()), 80);
+    let opts = RenderOptions {
+        color: true,
+        code_theme: CodeTheme::Monokai,
+        hide_link_urls: hide,
+    };
+    let mut w = Writer::new(Box::new(Text(out.clone())), opts);
     w.write(src.as_bytes());
     w.flush();
     let text = String::from_utf8(out.bytes()).unwrap();
     text.lines().map(str::to_owned).collect()
+}
+
+/// What the terminal receives where addresses are hidden and where they are not: the hyperlink on
+/// the text's cells both times, the address on screen only the second — and always for a link the
+/// mouse leaves alone.
+#[test]
+fn a_hidden_address_leaves_the_hyperlink_and_a_click_as_they_are() {
+    let src = "see [docs](https://example.com/docs) and [src](a/b.rs)";
+    for (hide, row, file_at) in [
+        (true, "see docs and src (a/b.rs)", 13),
+        (
+            false,
+            "see docs (https://example.com/docs) and src (a/b.rs)",
+            40,
+        ),
+    ] {
+        let (mut s, buf) = mouse_screen(80, 12);
+        s.push(rows_of(&markdown_rows(src, hide)));
+        drawn(&mut s, &buf);
+        assert_eq!(grid(&replay(&buf, 12, 80))[0], row);
+        assert_eq!(
+            links_on(&s, &buf)[0],
+            [
+                format!("4-7 {DOCS}"),
+                format!("{file_at}-{} a/b.rs", file_at + 2)
+            ]
+        );
+        assert_eq!(s.link_at(5, 0).as_deref(), Some(DOCS));
+        assert_eq!(s.link_at(file_at, 0), None);
+        // The write-out has the same text.
+        let mark = buf.bytes().len();
+        s.view(ViewOp::Dump).unwrap();
+        let out = String::from_utf8_lossy(&buf.bytes()[mark..]).into_owned();
+        let written = out.lines().find(|l| l.starts_with("see ")).unwrap();
+        assert_eq!(crate::text::ansi::strip_ansi(written), row, "{out:?}");
+    }
 }
 
 /// What a click opens and a right-click copies is the address the renderer read: balanced
@@ -2193,7 +2249,7 @@ fn a_click_and_a_right_click_take_the_address_the_renderer_read() {
         (r#"[text](https://a.com "title")"#, "https://a.com"),
     ] {
         let (mut s, buf) = mouse_screen(80, 12);
-        s.push(rows_of(&markdown_rows(src)));
+        s.push(rows_of(&markdown_rows(src, true)));
         drawn(&mut s, &buf);
         assert_eq!(s.link_at(1, 0).as_deref(), Some(url), "{src}");
         let due = Instant::now();

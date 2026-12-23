@@ -1750,6 +1750,7 @@ fn a_laid_out_block_through_the_latch_carries_no_trailing_blank() {
         RenderOptions {
             color: false,
             code_theme: CodeTheme::Monokai,
+            hide_link_urls: false,
         },
     );
     w.write(b"```\nx\n\n\n```\n");

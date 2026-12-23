@@ -239,6 +239,7 @@ mod tests {
             RenderOptions {
                 color: false,
                 code_theme: CodeTheme::Monokai,
+                hide_link_urls: false,
             },
         );
 

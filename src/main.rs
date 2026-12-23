@@ -9,6 +9,7 @@ use std::io::{IsTerminal as _, Write};
 use clap::Parser;
 use iota::app::color::ColorMode;
 use iota::app::env::Env;
+use iota::app::hyperlinks::Hyperlinks;
 use iota::cmd::{Cli, CliError, RunError, io::Streams, run, signals};
 use tokio_util::sync::CancellationToken;
 
@@ -24,6 +25,8 @@ fn main() {
     let env = Env::process();
     // `NO_COLOR` / `TERM=dumb` / a piped stdout: decided once here, read by every style helper.
     iota::app::color::init(ColorMode::detect(&env, std::io::stdout().is_terminal()));
+    // Whether the terminal supports OSC 8, so a link may be shown without its address: likewise.
+    iota::app::hyperlinks::init(Hyperlinks::detect(&env));
     let mut io = Streams::process();
     // `IOTA_LOG=<path>`: the developer's diagnostic tap, installed before anything can emit.
     iota::app::diag::install_from_env(&env, &mut |w| io.warning(&w));

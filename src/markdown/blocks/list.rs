@@ -190,7 +190,12 @@ const MIN_TEXT_COLS: usize = 8;
 /// spacing). Enumerator alignment across blocks is kept by padding every top-level
 /// marker to the same width first (`top_w`). Item text wraps at `width` under its hanging
 /// indent.
-pub(crate) fn render_list(items: &[ListItem], loose: bool, color: bool, width: usize) -> Vec<Line> {
+pub(crate) fn render_list(
+    items: &[ListItem],
+    loose: bool,
+    opts: RenderOptions,
+    width: usize,
+) -> Vec<Line> {
     let top_w = items
         .iter()
         .filter(|it| it.level == 0)
@@ -210,7 +215,7 @@ pub(crate) fn render_list(items: &[ListItem], loose: bool, color: bool, width: u
             spacer.copy.omit = true;
             rows.push(spacer);
         }
-        rows.extend(build_list(&items[start..end], top_w, color, width));
+        rows.extend(build_list(&items[start..end], top_w, opts, width));
         start = end;
     }
     // Number the items in the order drawn: a first row starts the next one. The list is its
@@ -253,7 +258,12 @@ fn markdown_marker(marker: &str) -> String {
 /// level's indent, the marker it copies with when the copy reaches more than one item (markdown
 /// form), and whether it is the item's first row, a row its first paragraph wrapped onto or a
 /// later paragraph's ([`Row`]); a spacer row between items is `omit`.
-fn build_list(items: &[ListItem], min_width: usize, color: bool, width: usize) -> Vec<Line> {
+fn build_list(
+    items: &[ListItem],
+    min_width: usize,
+    opts: RenderOptions,
+    width: usize,
+) -> Vec<Line> {
     let Some(first) = items.first() else {
         return Vec::new();
     };
@@ -268,7 +278,7 @@ fn build_list(items: &[ListItem], min_width: usize, color: bool, width: usize) -
     let indent = " ".repeat(w + 1);
     let room = width.saturating_sub(w + 1).max(MIN_TEXT_COLS);
     let wrap = |line: &str| -> Vec<Line> {
-        let styled = highlight_inline(line, color);
+        let styled = highlight_inline(line, opts);
         if ansi_width(&styled) > room {
             word_wrap_ansi(&styled, room)
         } else {
@@ -286,7 +296,7 @@ fn build_list(items: &[ListItem], min_width: usize, color: bool, width: usize) -
             while j < items.len() && items[j].level > base {
                 j += 1;
             }
-            for r in build_list(&items[i..j], 0, color, room) {
+            for r in build_list(&items[i..j], 0, opts, room) {
                 rows.push(if r.text.is_empty() {
                     r
                 } else {
@@ -320,7 +330,7 @@ fn build_list(items: &[ListItem], min_width: usize, color: bool, width: usize) -
                 let mut row = if k == 0 && n == 0 {
                     let text = format!(
                         "{pad}{}{}",
-                        DIM.render(&format!("{} ", it.marker), color),
+                        DIM.render(&format!("{} ", it.marker), opts.color),
                         piece.text
                     );
                     Line::joined(text, Join::Start, pad_w)

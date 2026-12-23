@@ -5,18 +5,17 @@
 //! header as an ordinary first row with per-segment bold (`TUI_DESIGN` §7).
 //!
 //! VS16 strip and tab→space happen at the PARSE boundary ([`parse_table_cells`]);
-//! the layout below sees already-parsed cells. Layout widths come from the raw cell text
-//! (markers stripped per `<br>` segment, grapheme-measured — Go cellDisplayWidth);
-//! padding comes from each rendered line's escape-aware width, so styled cells (the
-//! math passthrough included) always pad to the same column edge.
+//! the layout below sees already-parsed cells. Layout widths and padding both come from
+//! the escape-aware width of the rendered cell, so a column is as wide as what it shows — a link
+//! with its address or without — and every cell pads to the same edge. (Go measured the source
+//! with its emphasis markers stripped, cellDisplayWidth.)
 
 use crate::markdown::RenderOptions;
 use crate::markdown::fragment::{Fragment, Source};
-use crate::markdown::inline::{DIM, highlight_inline, strip_inline_markdown};
-use crate::markdown::style::Style;
+use crate::markdown::inline::{DIM, highlight_header, highlight_inline};
 use crate::text::ansi::{LINK_CLOSE, ansi_width, escape_len_at, link_carry, sgr_carry};
 use crate::text::line::{Cell, CopyMap, Join, Line};
-use crate::text::width::{cluster_width, graphemes, str_width};
+use crate::text::width::{cluster_width, graphemes};
 
 /// Minimum rendered column width (markdown.go:1629-1643).
 const MIN_COL_WIDTH: usize = 3;
@@ -207,8 +206,9 @@ pub(crate) fn render_table(
     rows: &[Vec<String>],
     seps: &[bool],
     width: usize,
-    color: bool,
+    opts: RenderOptions,
 ) -> Vec<Line> {
+    let color = opts.color;
     let max_cols = rows.iter().map(Vec::len).max().unwrap_or(0);
     if max_cols == 0 {
         return Vec::new();
@@ -222,7 +222,23 @@ pub(crate) fn render_table(
         .find(|&(i, s)| *s && i > 0)
         .map(|(i, _)| i - 1);
 
-    let col_widths = column_widths(rows, max_cols, width);
+    // Each cell rendered once, a string per `<br>` segment: measured here, wrapped below.
+    let styled: Vec<Vec<Vec<String>>> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            row.iter()
+                .map(|cell| cell_segments(cell, header_row == Some(i), opts))
+                .collect()
+        })
+        .collect();
+    let mut natural = vec![0; max_cols];
+    for row in &styled {
+        for (col, cell) in natural.iter_mut().zip(row) {
+            *col = cell.iter().map(|s| ansi_width(s)).fold(*col, usize::max);
+        }
+    }
+    let col_widths = column_widths(natural, width);
 
     let border = |l: char, mid: char, r: char| -> Line {
         let spans: Vec<String> = col_widths.iter().map(|w| "─".repeat(w + 2)).collect();
@@ -236,7 +252,7 @@ pub(crate) fn render_table(
 
     let mut out: Vec<Line> = vec![border('┌', '┬', '┐')];
     let mut drawn = 0;
-    for (i, row) in rows.iter().enumerate() {
+    for (i, row) in styled.iter().enumerate() {
         if seps.get(i).copied().unwrap_or(false) {
             continue; // markdown |---| row; the rules are drawn between rows instead
         }
@@ -244,12 +260,16 @@ pub(crate) fn render_table(
             out.push(border('├', '┼', '┤'));
         }
 
-        // Per-column visual lines: each <br> segment styled then wrapped at the
-        // pinned column width (lipgloss wrapped the padded cell the same way).
+        // Per-column visual lines: each <br> segment wrapped at the pinned column width
+        // (lipgloss wrapped the padded cell the same way), its first line a `Start`, its
+        // wraps joined as `word_wrap_ansi` says.
         let cells: Vec<Vec<Line>> = (0..max_cols)
             .map(|j| {
-                let raw = row.get(j).map_or("", String::as_str);
-                cell_lines(raw, header_row == Some(i), col_widths[j], color)
+                row.get(j)
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|seg| word_wrap_ansi(seg, col_widths[j]))
+                    .collect()
             })
             .collect();
         let height = cells.iter().map(Vec::len).max().unwrap_or(1).max(1);
@@ -297,23 +317,15 @@ fn table_line(text: String, cells: Vec<Cell>) -> Line {
     }
 }
 
-/// Natural column widths (over EVERY source row, separators included — Go measures all
-/// rows) floored at [`MIN_COL_WIDTH`], then water-filled into the width−1 budget
+/// The columns' widths from their natural ones (`cols`, over EVERY source row, separators
+/// included — Go measures all rows): floored at [`MIN_COL_WIDTH`], then water-filled into the width−1 budget
 /// (markdown.go:1621-1684): `available = width − 1 − overhead` (floored at cols×3) —
 /// the WIDTH−1 LAW: a table never renders at the exact terminal width (the
 /// deferred-wrap boundary). Water-filling: columns whose natural width already fits
 /// their fair share keep it; only the wide columns shrink to absorb the deficit, so a
 /// narrow column is never wrapped just because another column is huge.
-fn column_widths(rows: &[Vec<String>], max_cols: usize, width: usize) -> Vec<usize> {
-    let mut cols = vec![0usize; max_cols];
-    for row in rows {
-        for (j, cell) in row.iter().enumerate().take(max_cols) {
-            let w = cell_display_width(cell);
-            if w > cols[j] {
-                cols[j] = w;
-            }
-        }
-    }
+fn column_widths(mut cols: Vec<usize>, width: usize) -> Vec<usize> {
+    let max_cols = cols.len();
     for w in &mut cols {
         if *w < MIN_COL_WIDTH {
             *w = MIN_COL_WIDTH;
@@ -362,33 +374,18 @@ fn column_widths(rows: &[Vec<String>], max_cols: usize, width: usize) -> Vec<usi
     cols
 }
 
-/// One cell's visual lines: each `<br>` segment rendered (header: markers stripped +
-/// bold per segment so the bold never spans a newline and bleeds into the borders —
-/// Go headerCell; data: inline markdown per segment — Go styledCell), then word-wrapped
-/// at the pinned column width — each segment's first line a `Start` (a new `<br>` line of the
-/// cell), its wraps joined as [`word_wrap_ansi`] says.
-fn cell_lines(raw: &str, header: bool, col_width: usize, color: bool) -> Vec<Line> {
-    let bold = Style::default().bold();
-    let mut out = Vec::new();
-    for seg in split_br(raw) {
-        let styled = if header {
-            bold.render(&strip_inline_markdown(seg.trim()), color)
-        } else {
-            highlight_inline(seg.trim(), color)
-        };
-        out.extend(word_wrap_ansi(&styled, col_width));
-    }
-    out
-}
-
-/// cellDisplayWidth twin (markdown.go:1756-1765): max per-`<br>`-segment grapheme
-/// width of the marker-stripped text.
-fn cell_display_width(cell: &str) -> usize {
-    split_br(cell)
+/// One cell rendered, a string per `<br>` segment — per segment, so a header's bold never spans a
+/// newline and bleeds into the borders (Go headerCell; the others are Go styledCell).
+fn cell_segments(raw: &str, header: bool, opts: RenderOptions) -> Vec<String> {
+    let render = if header {
+        highlight_header
+    } else {
+        highlight_inline
+    };
+    split_br(raw)
         .iter()
-        .map(|seg| str_width(&strip_inline_markdown(seg.trim())))
-        .max()
-        .unwrap_or(0)
+        .map(|seg| render(seg.trim(), opts))
+        .collect()
 }
 
 /// One lexed run of a styled line: a word (escapes embedded at zero width) or a run
@@ -584,22 +581,18 @@ mod tests {
     fn water_filling_settles_narrow_columns() {
         // width 40, 2 cols: overhead = 7, available = 40-1-7 = 32.
         // naturals: [4, 60] → col 0 settles at 4, col 1 gets 32-4 = 28.
-        let rows = vec![cells(&["abcd", &"x".repeat(60)])];
-        assert_eq!(column_widths(&rows, 2, 40), vec![4, 28]);
+        assert_eq!(column_widths(vec![4, 60], 40), vec![4, 28]);
         // Both huge: each gets available/2 = 16.
-        let rows = vec![cells(&[&"y".repeat(50), &"x".repeat(60)])];
-        assert_eq!(column_widths(&rows, 2, 40), vec![16, 16]);
+        assert_eq!(column_widths(vec![50, 60], 40), vec![16, 16]);
         // Fits naturally: untouched (floored at 3).
-        let rows = vec![cells(&["ab", "cdef"])];
-        assert_eq!(column_widths(&rows, 2, 80), vec![3, 4]);
+        assert_eq!(column_widths(vec![2, 4], 80), vec![3, 4]);
     }
 
     // The width−1 law floor: available never drops under cols×3.
     #[test]
     fn water_filling_floor() {
-        let rows = vec![cells(&[&"x".repeat(30)])];
         // width 5: available = max(5-1-4, 3) = 3.
-        assert_eq!(column_widths(&rows, 1, 5), vec![3]);
+        assert_eq!(column_widths(vec![30], 5), vec![3]);
     }
 
     #[test]

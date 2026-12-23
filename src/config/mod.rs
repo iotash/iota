@@ -30,6 +30,7 @@ use std::{
 };
 
 use crate::app::env::{Env, expand};
+use crate::app::hyperlinks::LinkUrls;
 use crate::app::{CONFIG_BASE, CONFIG_EXTS, HostDirs};
 use crate::mcp::config::AuthMode;
 use crate::provider::ProviderKind;
@@ -140,6 +141,9 @@ struct ConfigFile {
     /// `mouse:` — whether the full screen captures the mouse; absent leaves the stack's value as it is.
     #[serde(deserialize_with = "crate::tool::yaml11::deserialize_opt_bool")]
     mouse: Option<bool>,
+    /// `link_urls:` — when a link's address is shown after its text; absent leaves the stack's value as it
+    /// is.
+    link_urls: Option<LinkUrls>,
     /// `editor:` — the command the composer's draft is edited with, as written (split by
     /// [`editor_argv`]); absent leaves the stack's value as it is.
     editor: Option<String>,
@@ -166,6 +170,10 @@ pub struct Config {
     /// all, so the terminal keeps its own selection. The last file of the stack that sets it wins; `None`
     /// when none does (on).
     pub mouse: Option<bool>,
+    /// `link_urls:` — whether the full screen shows a link's address after its text in every terminal
+    /// (`always`) or only where the text alone would not do (`auto`: `app::hyperlinks` and the markdown
+    /// renderer decide). The last file of the stack that sets it wins; `None` when none does (`auto`).
+    pub link_urls: Option<LinkUrls>,
     /// `editor:` — the program the composer's draft is edited in, split into argv the way a shell
     /// would (`code --wait` → `["code", "--wait"]`; the file name is appended when it runs). Written in
     /// the home file or the `-c` file only — it names a program to run and is the user's own choice,
@@ -420,6 +428,9 @@ impl Config {
         }
         if file.mouse.is_some() {
             self.mouse = file.mouse;
+        }
+        if file.link_urls.is_some() {
+            self.link_urls = file.link_urls;
         }
         if let Some(editor) = &file.editor {
             self.editor = Some(editor_argv(editor)?);

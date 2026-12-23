@@ -811,6 +811,7 @@ mod tests {
         let opts = RenderOptions {
             color: true,
             code_theme: CodeTheme::Monokai,
+            hide_link_urls: false,
         };
         let mut w = Writer::new(Box::new(Blocks(Arc::clone(&blocks))), opts);
         w.write(md.as_bytes());

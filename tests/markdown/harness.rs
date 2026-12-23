@@ -65,21 +65,44 @@ pub fn render_md(src: &str) -> String {
 
 /// Runs `src` at an explicit width/color through `Writer::new` and returns RAW output.
 pub fn render_md_opts(src: &str, width: usize, color: bool) -> String {
+    render_with(
+        src,
+        width,
+        RenderOptions {
+            color,
+            code_theme: CodeTheme::Monokai,
+            hide_link_urls: false,
+        },
+    )
+}
+
+fn render_with(src: &str, width: usize, opts: RenderOptions) -> String {
     let out = Arc::new(Mutex::new(String::new()));
     let mut w = Writer::new(
         Box::new(CapSink {
             out: Arc::clone(&out),
             width,
         }),
-        RenderOptions {
-            color,
-            code_theme: CodeTheme::Monokai,
-        },
+        opts,
     );
     w.write(src.as_bytes());
     w.flush();
     drop(w);
     out.lock().expect("captured output").clone()
+}
+
+/// Runs `src` where a link may be shown as its text alone (a terminal known to support hyperlinks,
+/// `link_urls: auto`) and returns RAW output.
+pub fn render_md_hiding(src: &str, width: usize, color: bool) -> String {
+    render_with(
+        src,
+        width,
+        RenderOptions {
+            color,
+            code_theme: CodeTheme::Monokai,
+            hide_link_urls: true,
+        },
+    )
 }
 
 /// Feeds `src` in fixed-size byte chunks (exercising split fence/formula lines across
@@ -230,6 +253,7 @@ pub fn render_trace(src: &str) -> Vec<String> {
         RenderOptions {
             color: true,
             code_theme: CodeTheme::Monokai,
+            hide_link_urls: false,
         },
     );
     w.write(src.as_bytes());

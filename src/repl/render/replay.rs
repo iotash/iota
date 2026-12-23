@@ -341,6 +341,7 @@ fn render_markdown(content: &str, width: usize) -> Vec<Block> {
         crate::markdown::RenderOptions {
             color: crate::app::color::enabled(),
             code_theme: crate::markdown::CodeTheme::Monokai,
+            hide_link_urls: crate::app::hyperlinks::hide_urls(),
         },
     );
     mdw.write(content.as_bytes());

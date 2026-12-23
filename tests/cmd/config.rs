@@ -557,7 +557,7 @@ fn an_unknown_key_is_refused_with_its_coordinate() {
         ),
         (
             "agnets:\n  coder: {}\n",
-            "agnets: unknown top-level key (want providers:, models:, agents:, mcp_servers:, mouse:, editor:)",
+            "agnets: unknown top-level key (want providers:, models:, agents:, mcp_servers:, mouse:, link_urls:, editor:)",
         ),
     ] {
         assert_eq!(
@@ -698,6 +698,41 @@ fn mouse_is_a_top_level_bool_the_last_file_decides() {
         )
         .expect("loads");
         assert_eq!(cfg.mouse, want, "{home:?} then {cwd:?}");
+        let _ = dir;
+    }
+}
+
+/// `link_urls:` follows `mouse:`: unset is `None` (`auto`), two values and no other, and the last file of the
+/// stack that sets it wins.
+#[test]
+fn link_urls_is_auto_or_always_and_the_last_file_decides() {
+    use iota::app::hyperlinks::LinkUrls::{Always, Auto};
+    assert_eq!(parse("").expect("parses").link_urls, None);
+    for bad in ["never", "true", "Always", "[auto]"] {
+        let err = parse(&format!("link_urls: {bad}\n"))
+            .expect_err("two values only")
+            .to_string();
+        assert!(err.contains("link_urls"), "{bad}: {err}");
+    }
+    assert_eq!(
+        parse("link_urls: never\n").expect_err("fails").to_string(),
+        "link_urls: unknown variant `never`, expected `auto` or `always` at line 1 column 12"
+    );
+    for (home, cwd, want) in [
+        ("link_urls: always\n", "", Some(Always)),
+        ("link_urls: always\n", "link_urls: auto\n", Some(Auto)),
+        ("", "link_urls: always\n", Some(Always)),
+        ("", "", None),
+    ] {
+        let (dir, dirs) = temp_project(&[("home/.iota.yaml", home), (".iota.yaml", cwd)]);
+        let cfg = Config::load(
+            None,
+            &Env::default().with_dirs(dirs),
+            &mut |_, _, _| true,
+            &mut |_| {},
+        )
+        .expect("loads");
+        assert_eq!(cfg.link_urls, want, "{home:?} then {cwd:?}");
         let _ = dir;
     }
 }
