@@ -2539,6 +2539,9 @@ done
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tools_reconnects_a_server_from_its_page() {
+    use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
+
     let dir = tempfile::tempdir().expect("tempdir");
     let marker = dir.path().join("started");
     let flaky = dir.path().join("flaky.sh");
@@ -2566,17 +2569,32 @@ async fn tools_reconnects_a_server_from_its_page() {
     let statuses = manager.connect_all(&CancellationToken::new()).await;
     assert!(statuses.iter().all(|s| s.error().is_none()), "{statuses:?}");
 
-    // Idle after `/tools` closed: wait (off the runtime's other thread) for both reconnects to land.
-    let waited = Arc::clone(&manager);
-    let settle = Reply::Pause(Arc::new(move || {
-        for _ in 0..100 {
-            let s = waited.servers();
-            if s[0].error().is_none() && s[1].error().is_some() {
-                return;
+    // Idle after `/tools` closed: wait (off the runtime's other thread) for both outcomes to be printed. The
+    // servers' states cannot tell: `good` is connected before its reconnect starts too, and a state changes
+    // before its line is printed.
+    let outcomes = [
+        "MCP good reconnected · 1 tool",
+        "⚠ MCP flaky: \"sh\" exited during startup: license server unreachable · details in /tools",
+    ];
+    let ui: Arc<OnceLock<Arc<ScriptedUi>>> = Arc::default();
+    let settle = {
+        let ui = Arc::clone(&ui);
+        Reply::Pause(Arc::new(move || {
+            let ui = ui.get().expect("the ui");
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                let lines = printed(ui);
+                if outcomes.iter().all(|o| lines.iter().any(|l| l == o)) {
+                    return;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "an outcome was never printed: {lines:?}"
+                );
+                std::thread::sleep(Duration::from_millis(20));
             }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-    }));
+        }))
+    };
     let f = Fixture::new(vec![
         input("/tools"),
         enter(1),           // good's page
@@ -2589,6 +2607,7 @@ async fn tools_reconnects_a_server_from_its_page() {
         settle,
         Reply::Interrupted,
     ]);
+    ui.set(Arc::clone(&f.ui)).ok().expect("set once");
     let session = f.session(None);
     let mut params = f.params(provider("gpt-4o", Ok(vec![])), session);
     let snapshot = Arc::clone(&manager);
@@ -2607,18 +2626,6 @@ async fn tools_reconnects_a_server_from_its_page() {
     // list, good's page (opened once), the list again, flaky's page, the list: Enter reopened nothing.
     assert_eq!(s.len(), 5, "{s:?}");
     assert_eq!(s[2].panels[0].cursor, 1, "back on the row it came from");
-    let lines = printed(&f.ui);
-    assert!(
-        lines.contains(&"MCP good reconnected · 1 tool".to_owned()),
-        "{lines:?}"
-    );
-    assert!(
-        lines.contains(
-            &"⚠ MCP flaky: \"sh\" exited during startup: license server unreachable · details in /tools"
-                .to_owned()
-        ),
-        "{lines:?}"
-    );
     assert!(manager.servers()[0].connected());
     assert_eq!(
         manager.servers()[1].failure().map(|(s, _)| s.to_owned()),
