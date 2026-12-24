@@ -53,17 +53,26 @@ if _poll_until 20 pane_dead; then ok "an idle Ctrl+D sent with a resize ends the
 # read the hung-up tty's EOF in a loop it never left (S2's orphan's stack: `try_read`, spinning). 20
 # rounds: keys streaming in, the server killed under them; every iota must be gone within 2 s.
 gone() { ! kill -0 "$1" 2>/dev/null; }
+# Kills what is left of the feeder's process group; true once nothing is.
+feeder_gone() { ! kill -KILL -- "-$feeder" 2>/dev/null; }
 orphans=0
 r=0
 while [ "$r" -lt 20 ]; do
     start 80 24 || finish
     settle || miss "B: startup never settled"
     pid="$(tm display-message -pt s '#{pane_pid}')"
-    (for _ in $(seq 1 200); do tm send-keys -t s -l y 2>/dev/null || break; done) &
+    # A process group of its own (`set -m`), so that the kill below reaches the feeder's tmux client too.
+    set -m
+    (for _ in $(seq 1 200); do tm send-keys -t s -l y 2>/dev/null || break; done) </dev/null &
     feeder=$!
+    set +m
     sleep 0.0$((r % 10)) # where in the stream the hangup lands
     tm kill-server >/dev/null 2>&1
+    # Killed, not waited out: a client that races `kill-server` may never exit (seen once, for minutes).
+    # The kill can miss a client being forked as it lands, so it is repeated until the group is empty.
+    feeder_gone
     wait "$feeder" 2>/dev/null
+    _poll_until 20 feeder_gone || miss "B: round $r: the key feeder outlived its kill"
     if ! _poll_until 20 gone "$pid"; then
         orphans=$((orphans + 1))
         echo "    round $r: iota $pid outlived its terminal: $(ps -o ppid=,stat=,%cpu= -p "$pid" 2>/dev/null)"
