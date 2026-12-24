@@ -11,8 +11,8 @@ use crate::provider::model::{JsonObject, ToolDef};
 use rmcp::{
     RoleClient, ServiceExt,
     model::{
-        CallToolRequest, CallToolRequestParams, CallToolResult, ClientConfig, ClientRequest,
-        ContentBlock, ServerResult,
+        CallToolRequest, CallToolRequestParams, CallToolResult, CancelledNotificationParam,
+        ClientConfig, ClientRequest, ContentBlock, RequestId, ServerResult,
     },
     service::{Peer, PeerRequestOptions, RunningService, ServiceError},
 };
@@ -35,6 +35,10 @@ pub(crate) const STDERR_DRAIN_GRACE: Duration = Duration::from_secs(2);
 /// `McpError::Call` text of a `tools/call` abandoned because the run was cancelled; the manager maps it to
 /// `ToolError::Cancelled` when the token is set.
 pub(crate) const CALL_INTERRUPTED: &str = "interrupted";
+
+/// How long an interrupted call waits for its `notifications/cancelled` to be written. Normally that is
+/// immediate; the bound is for a transport that is stuck, which must not hold up the interrupt.
+const CANCEL_NOTICE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Crate-private seam over one live connection (`RmcpSession` in production; duplex echo server in unit tests).
 pub trait Session: Send + Sync {
@@ -107,6 +111,15 @@ impl RmcpSession {
         self.stderr = stderr;
         self
     }
+
+    /// Tells the server that request `id` was interrupted (`notifications/cancelled`), so it can stop working
+    /// on it. Best effort, as MCP has it: a closed transport or one that does not take the notification within
+    /// [`CANCEL_NOTICE_TIMEOUT`] is ignored.
+    async fn notify_interrupted(&self, id: RequestId) {
+        let notice = CancelledNotificationParam::new(Some(id), Some(CALL_INTERRUPTED.to_owned()));
+        let _ =
+            tokio::time::timeout(CANCEL_NOTICE_TIMEOUT, self.peer.notify_cancelled(notice)).await;
+    }
 }
 
 /// manager.go:450-459 — every `TextContent.text` in content order joined by `"\n"`; other block kinds are dropped.
@@ -124,8 +137,9 @@ impl Session for RmcpSession {
     /// ONE `tools/call` request (`CallToolRequestParams::new(raw).with_arguments(args)`) — what rmcp's
     /// `call_tool_once` sends — but under `PeerRequestOptions::with_timeout(call_timeout)`, so a server that
     /// never answers ends in `ServiceError::Timeout` (rmcp then sends it `notifications/cancelled`) instead of
-    /// holding the turn forever; selected against the token. A call result → `(text blocks joined by "\n",
-    /// is_error.unwrap_or(false))`; `input_required` → `Err(McpError::Call(MRTR_UNSUPPORTED.into()))`; a task →
+    /// holding the turn forever; selected against the token, which sends the same notification
+    /// ([`notify_interrupted`](Self::notify_interrupted)) and answers `CALL_INTERRUPTED`.
+    /// A call result → `(text blocks joined by "\n", is_error.unwrap_or(false))`; `input_required` → `Err(McpError::Call(MRTR_UNSUPPORTED.into()))`; a task →
     /// `Err(McpError::Call(TASK_UNSUPPORTED.into()))`; a closed connection → `Err(McpError::Disconnected)`;
     /// any other `ServiceError` → `McpError::Call(explain::call(&e))`, the sentence that follows the server's
     /// name.
@@ -138,19 +152,29 @@ impl Session for RmcpSession {
         Box::pin(async move {
             let params = CallToolRequestParams::new(raw.to_owned()).with_arguments(args);
             let request = ClientRequest::CallToolRequest(CallToolRequest::new(params));
-            let call = async {
-                self.peer
-                    .send_request_with_option(
-                        request,
-                        PeerRequestOptions::with_timeout(self.call_timeout),
-                    )
-                    .await?
-                    .await_response()
-                    .await
+            let interrupted = || Err(McpError::Call(CALL_INTERRUPTED.to_owned()));
+            let sent = tokio::select! {
+                biased;
+                // Nothing has been sent yet, so there is nothing to tell the server.
+                () = cancel.cancelled() => return interrupted(),
+                r = self.peer.send_request_with_option(
+                    request,
+                    PeerRequestOptions::with_timeout(self.call_timeout),
+                ) => r,
             };
-            let response = tokio::select! {
-                r = call => r,
-                () = cancel.cancelled() => return Err(McpError::Call(CALL_INTERRUPTED.to_owned())),
+            let response = match sent {
+                Ok(handle) => {
+                    let id = handle.id.clone();
+                    tokio::select! {
+                        biased;
+                        r = handle.await_response() => r,
+                        () = cancel.cancelled() => {
+                            self.notify_interrupted(id).await;
+                            return interrupted();
+                        }
+                    }
+                }
+                Err(e) => Err(e),
             };
             match response {
                 Ok(ServerResult::CallToolResult(r)) => {
@@ -557,16 +581,21 @@ mod tests {
     use rmcp::{
         ClientLifecycleMode, ClientServiceExt as _, RoleServer, ServerHandler, ServiceExt as _,
         model::{
-            CallToolRequestParams, CallToolResponse, CallToolResult, ClientCapabilities,
-            ClientConfig, ContentBlock, CreateTaskResult, Implementation, InputRequiredResult,
-            ProtocolVersion, Task, TaskStatus,
+            CallToolRequestParams, CallToolResponse, CallToolResult, CancelledNotificationParam,
+            ClientCapabilities, ClientConfig, ContentBlock, CreateTaskResult, Implementation,
+            InputRequiredResult, ProtocolVersion, RequestId, Task, TaskStatus,
         },
-        service::RequestContext,
+        service::{NotificationContext, RequestContext},
     };
+    use std::sync::Arc;
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, DuplexStream};
+    use tokio::sync::mpsc;
+    use tokio::time::Instant;
     use tokio_util::sync::CancellationToken;
 
-    use super::{RmcpSession, Session};
+    use super::{CANCEL_NOTICE_TIMEOUT, RmcpSession, Session};
     use crate::mcp::error::{MRTR_UNSUPPORTED, McpError, TASK_UNSUPPORTED};
+    use crate::mcp::testutil::serve_pair;
 
     /// A server whose `tools/call` answers by raw name: `ask` → SEP-2322 `input_required`, `task` → SEP-2663
     /// task, `error` → `isError: true`, anything else → `Complete("<name>")`.
@@ -674,5 +703,179 @@ mod tests {
 
         session.close().await;
         session.close().await;
+    }
+
+    /// What a [`WatchedServer`] saw.
+    #[derive(Debug, PartialEq)]
+    enum Seen {
+        /// A `tools/call`, by request id.
+        Call(RequestId),
+        /// A `notifications/cancelled`: the request id and the reason it carries.
+        Cancelled(Option<RequestId>, Option<String>),
+    }
+
+    /// A server that reports every call and cancellation it receives; `hang` is never answered, any other
+    /// tool is at once.
+    struct WatchedServer(mpsc::UnboundedSender<Seen>);
+
+    impl ServerHandler for WatchedServer {
+        async fn call_tool(
+            &self,
+            request: CallToolRequestParams,
+            context: RequestContext<RoleServer>,
+        ) -> Result<CallToolResponse, rmcp::ErrorData> {
+            let _ = self.0.send(Seen::Call(context.id));
+            if request.name == "hang" {
+                std::future::pending::<()>().await;
+            }
+            Ok(CallToolResponse::Complete(CallToolResult::success(vec![
+                ContentBlock::text("done"),
+            ])))
+        }
+
+        async fn on_cancelled(
+            &self,
+            notification: CancelledNotificationParam,
+            _context: NotificationContext<RoleServer>,
+        ) {
+            let _ = self.0.send(Seen::Cancelled(
+                notification.request_id,
+                notification.reason,
+            ));
+        }
+    }
+
+    fn client() -> ClientConfig {
+        ClientConfig::new(
+            ClientCapabilities::default(),
+            Implementation::new("test-client", "1.0.0"),
+        )
+    }
+
+    /// A call running on a task of its own.
+    type RunningCall = tokio::task::JoinHandle<Result<(String, bool), McpError>>;
+
+    /// Starts a call of `raw` on a task of its own, with the token that interrupts it.
+    fn start_call(
+        session: &Arc<RmcpSession>,
+        raw: &'static str,
+        args: JsonObject,
+    ) -> (CancellationToken, RunningCall) {
+        let cancel = CancellationToken::new();
+        let (session, token) = (Arc::clone(session), cancel.clone());
+        let call = tokio::spawn(async move { session.call_tool(&token, raw, args).await });
+        (cancel, call)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_interrupted_call_tells_the_server_which_request_was_cancelled() {
+        let (tx, mut seen) = mpsc::unbounded_channel();
+        let session = Arc::new(RmcpSession::new(
+            serve_pair(WatchedServer(tx), client()).await,
+        ));
+        let (cancel, call) = start_call(&session, "hang", JsonObject::new());
+        let Some(Seen::Call(id)) = seen.recv().await else {
+            panic!("the call did not reach the server");
+        };
+
+        let start = Instant::now();
+        cancel.cancel();
+        assert_eq!(
+            call.await.expect("join"),
+            Err(McpError::Call("interrupted".to_owned()))
+        );
+        assert!(start.elapsed() < CANCEL_NOTICE_TIMEOUT);
+
+        let notice = tokio::time::timeout(CANCEL_NOTICE_TIMEOUT, seen.recv())
+            .await
+            .expect("the server was not told");
+        assert_eq!(
+            notice,
+            Some(Seen::Cancelled(Some(id), Some("interrupted".to_owned())))
+        );
+        session.close().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_that_completes_sends_no_cancellation() {
+        let (tx, mut seen) = mpsc::unbounded_channel();
+        let session = Arc::new(RmcpSession::new(
+            serve_pair(WatchedServer(tx), client()).await,
+        ));
+        let (cancel, call) = start_call(&session, "echo", JsonObject::new());
+        assert_eq!(call.await.expect("join"), Ok(("done".to_owned(), false)));
+        // The chat cancels every call's token once the call is over.
+        cancel.cancel();
+
+        // The paused clock moves only once every task is idle, so nothing is still on its way after this.
+        tokio::time::sleep(CANCEL_NOTICE_TIMEOUT).await;
+        assert!(matches!(seen.try_recv(), Ok(Seen::Call(_))));
+        assert_eq!(seen.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+        session.close().await;
+    }
+
+    /// A session whose server answered `initialize` and reads nothing more, with the server's end of the pipe.
+    async fn deaf_server() -> (Arc<RmcpSession>, BufReader<DuplexStream>) {
+        let (client_io, server_io) = tokio::io::duplex(1024);
+        let server = async {
+            let mut io = BufReader::new(server_io);
+            let mut line = String::new();
+            io.read_line(&mut line).await.expect("initialize");
+            let request: serde_json::Value = serde_json::from_str(&line).expect("json");
+            let answer = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": request["id"],
+                "result": {
+                    "protocolVersion": request["params"]["protocolVersion"],
+                    "capabilities": {},
+                    "serverInfo": { "name": "deaf", "version": "1.0.0" },
+                },
+            });
+            io.write_all(format!("{answer}\n").as_bytes())
+                .await
+                .expect("answer");
+            io.read_line(&mut line).await.expect("initialized");
+            io
+        };
+        let (running, io) = tokio::join!(client().serve(client_io), server);
+        (
+            Arc::new(RmcpSession::new(running.expect("client handshake"))),
+            io,
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_interrupt_does_not_wait_for_a_stuck_transport() {
+        let (session, _io) = deaf_server().await;
+        // More than the pipe holds: the request's own write never finishes, so the notification cannot start.
+        let mut args = JsonObject::new();
+        args.insert("text".to_owned(), "x".repeat(4096).into());
+        let (cancel, call) = start_call(&session, "echo", args);
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+
+        let start = Instant::now();
+        cancel.cancel();
+        assert_eq!(
+            call.await.expect("join"),
+            Err(McpError::Call("interrupted".to_owned()))
+        );
+        assert_eq!(start.elapsed().as_secs(), CANCEL_NOTICE_TIMEOUT.as_secs());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_interrupt_on_a_closed_transport_returns_at_once() {
+        let (session, io) = deaf_server().await;
+        let (cancel, call) = start_call(&session, "echo", JsonObject::new());
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+
+        let start = Instant::now();
+        // Both before any task runs again: the call sees the interrupt first, then finds the pipe gone.
+        cancel.cancel();
+        drop(io);
+        assert_eq!(
+            call.await.expect("join"),
+            Err(McpError::Call("interrupted".to_owned()))
+        );
+        assert!(start.elapsed() < CANCEL_NOTICE_TIMEOUT);
     }
 }

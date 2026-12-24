@@ -44,6 +44,11 @@ All notable changes to iota are recorded here. The same notes, rendered, are at
   neighbouring cells too, in what iota writes to the scrollback.
 - **On Windows, `iota mcp login` opens the whole login URL.** The browser
   is no longer started through `cmd`, which cut a URL at its first `&`.
+- **Interrupting an MCP tool call tells the server to stop.** Pressing
+  Esc used to end the call only in iota, and the server went on working
+  on it. iota now sends the server MCP's `notifications/cancelled` for
+  that call, as it already did when a call ran out of time. Whether the
+  work stops is up to the server.
 
 ## 0.16.2 - 2026-12-21
 
