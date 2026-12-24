@@ -79,7 +79,7 @@ Status: **已实现（2026-10-15，分支 `mcp-child-death`，已合并 `8535fd5
 | `transport` | `stdio` / `http` | `Manager::detail` |
 | `auth` | stdio 一律 `none`（与 `iota mcp list` 一致）；HTTP 是 `auto`/`oauth`/`none`，后面跟登录状态（`logged in`、`expired`、`not logged in`） | `ServerStatus::auth/login` |
 | `tool names` | `mcp__<segment>__<tool>`（只在已连接或 down 时显示） | `ServerStatus::wire_prefix` |
-| `call timeout` | 人话时长，如 `30 minutes`、`90 seconds`（X-78 的截止时间，`tool_timeout_sec` 覆盖默认值） | `Manager::detail` |
+| `call timeout` | 人话时长，如 `30 minutes`、`90 seconds`（X-78 的截止时间，HTTP 服务器默认 `5 minutes`，stdio 默认 `30 minutes`，`tool_timeout_sec` 覆盖默认值） | `Manager::detail` |
 | `why` | 失败或 down 时：**完整的**原因文本（细节行，含 stderr 尾部，最多 40 行）；重连进行中（`connecting…`/`reconnecting…`）时是上一次失败的原文，置灰，标题 `why (last attempt)`（§6） | X-77 的细节行 |
 | `stderr (last N lines)` | 已连接的 stdio 服务器：最近写到 stderr 的 10 行 | 会话的 stderr 捕获 |
 | `tools (N)` | 每个工具一行：工具的**原名**（服务器自己的叫法）、描述的前 100 个字符、延迟加载状态（未加载的整行置灰） | dispatcher + 状态 |

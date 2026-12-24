@@ -81,15 +81,14 @@ pub(crate) struct RmcpSession {
     running: tokio::sync::Mutex<Option<RunningService<RoleClient, ClientConfig>>>,
     /// Cloned peer used by every call (no lock).
     peer: Peer<RoleClient>,
-    /// How long one `tools/call` may go unanswered (`ManagerOptions::call_timeout`, or the entry's
-    /// `tool_timeout_sec`).
+    /// How long one `tools/call` may go unanswered ([`crate::mcp::manager::call_timeout`]).
     call_timeout: Duration,
     /// A stdio server's stderr, captured for the session's whole life; `None` for HTTP.
     stderr: Option<StderrCapture>,
 }
 
 impl RmcpSession {
-    /// Wraps a freshly served connection, cloning its peer: the default call deadline, no stderr.
+    /// Wraps a freshly served connection, cloning its peer: the stdio default call deadline, no stderr.
     pub(crate) fn new(running: RunningService<RoleClient, ClientConfig>) -> Self {
         let peer = running.peer().clone();
         Self {
@@ -301,7 +300,7 @@ pub(crate) async fn connect_one(
                 ));
             }
         };
-        return list_tools(&server_cfg, opts, running, None).await;
+        return list_tools(&server_cfg, running, None).await;
     }
 
     if !server_cfg.command.is_empty() {
@@ -318,7 +317,7 @@ pub(crate) async fn connect_one(
                 ));
             }
         };
-        return list_tools(&server_cfg, opts, running, Some(stderr)).await;
+        return list_tools(&server_cfg, running, Some(stderr)).await;
     }
 
     Err(McpError::MissingTarget)
@@ -385,7 +384,7 @@ async fn connect_oauth(
             }));
         }
     };
-    list_tools(server_cfg, opts, running, None).await
+    list_tools(server_cfg, running, None).await
 }
 
 /// The OAuth failure inside a handshake error, when that is what it is — a refresh the server would not do,
@@ -451,10 +450,9 @@ fn client_info(opts: &ManagerOptions) -> ClientConfig {
 
 /// manager.go:371-395 — `tools/list` (auto-paginated) on a served connection; a failure closes the session and is
 /// `ListTools`, worded by [`explain::list_tools`]. The session gets the entry's call deadline
-/// (`tool_timeout_sec`, else the manager's) and, for a stdio server, its stderr capture.
+/// ([`crate::mcp::manager::call_timeout`]) and, for a stdio server, its stderr capture.
 async fn list_tools(
     server_cfg: &ServerConfig,
-    opts: &ManagerOptions,
     running: RunningService<RoleClient, ClientConfig>,
     stderr: Option<StderrCapture>,
 ) -> Result<(Arc<dyn Session>, Vec<ToolDef>), McpError> {
@@ -480,11 +478,8 @@ async fn list_tools(
             deferred: false,
         })
         .collect();
-    let call_timeout = server_cfg
-        .tool_timeout_sec
-        .map_or(opts.call_timeout, Duration::from_secs);
     let session = RmcpSession::new(running)
-        .with_call_timeout(call_timeout)
+        .with_call_timeout(crate::mcp::manager::call_timeout(server_cfg))
         .with_stderr(stderr);
     Ok((Arc::new(session), defs))
 }

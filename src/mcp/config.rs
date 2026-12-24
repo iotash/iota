@@ -61,8 +61,8 @@ pub struct ServerConfig {
     /// fixed; a client the server registers on the spot, or takes by its metadata document, gets a random
     /// one.
     pub redirect_port: Option<u16>,
-    /// `tool_timeout_sec:` — how long one `tools/call` may go unanswered before it is given up (`None` = the
-    /// manager's default, [`crate::mcp::DEFAULT_CALL_TIMEOUT`]).
+    /// `tool_timeout_sec:` — how long one `tools/call` may go unanswered before it is given up (`None` =
+    /// [`crate::mcp::DEFAULT_HTTP_CALL_TIMEOUT`] with a `url`, else [`crate::mcp::DEFAULT_CALL_TIMEOUT`]).
     pub tool_timeout_sec: Option<u64>,
     /// The server came from a `--mcp` flag ([`parse_mcp_flag`]), not an `mcp_servers` entry: the flag's value,
     /// trimmed. It is the server's identity in a grant (its `name` is only `argv[0]` or the URL), and it has no

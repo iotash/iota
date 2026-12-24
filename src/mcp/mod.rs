@@ -15,8 +15,8 @@ pub(crate) mod transport;
 
 pub use manager::{
     ConnectedServer, ConnectedTool, DEFAULT_CALL_TIMEOUT, DEFAULT_CONNECT_TIMEOUT,
-    DEFAULT_STDERR_CAP, Manager, ManagerOptions, WIRE_NAME_MAX_LEN, sanitize_name_segment,
-    server_id, wire_tool_name,
+    DEFAULT_HTTP_CALL_TIMEOUT, DEFAULT_STDERR_CAP, Manager, ManagerOptions, WIRE_NAME_MAX_LEN,
+    sanitize_name_segment, server_id, wire_tool_name,
 };
 pub(crate) use manager::{ServerDetail, ServerState, ServerStatus};
 

@@ -31,6 +31,9 @@ All notable changes to iota are recorded here. The same notes, rendered, are at
 
 - **A link whose text is its address shows it once**, not
   `https://a.com (https://a.com)`.
+- **A tool call to an HTTP MCP server is given up after 5 minutes**, not
+  30. A server whose tools run longer needs `tool_timeout_sec:` in its
+  `mcp_servers` entry. A stdio server keeps 30 minutes.
 
 ### Fixed
 

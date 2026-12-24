@@ -881,7 +881,7 @@ pub(crate) mod tests {
         let (d, servers) = fleet();
         let detail = ServerDetail {
             stdio: false,
-            call_timeout: Duration::from_mins(30),
+            call_timeout: Duration::from_mins(5),
             stderr: String::new(),
         };
         assert_eq!(
@@ -893,7 +893,7 @@ pub(crate) mod tests {
                 "transport     http",
                 "auth          auto",
                 "tool names    mcp__db__<tool>",
-                "call timeout  30 minutes",
+                "call timeout  5 minutes",
                 "",
                 "why",
                 "  stderr:",
@@ -1012,7 +1012,7 @@ pub(crate) mod tests {
         let (d, servers) = fleet();
         let detail = ServerDetail {
             stdio: false,
-            call_timeout: Duration::from_mins(30),
+            call_timeout: Duration::from_mins(5),
             stderr: "a stale line".to_owned(),
         };
         for (i, retry) in [

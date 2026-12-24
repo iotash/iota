@@ -6,10 +6,8 @@ use std::{collections::BTreeMap, time::Duration};
 use iota::app::env::Env;
 use iota::mcp::config::ServerConfig;
 use iota::mcp::{Manager, ManagerOptions};
-#[cfg(unix)]
 use iota::provider::model::JsonObject;
 use iota::tool::Dispatcher;
-#[cfg(unix)]
 use iota::tool::context::RunCtx;
 use pretty_assertions::assert_eq;
 use tokio_util::sync::CancellationToken;
@@ -548,8 +546,8 @@ async fn a_call_to_a_server_that_exited_marks_it_down_and_names_it() {
 }
 
 /// DIVERGENCES X-78: a server that never answers a call — the shape of a wrapper still holding the pipe after
-/// the real server died — no longer holds the turn forever: the call is given up at the deadline, the entry's
-/// `tool_timeout_sec` over the manager's default, with a sentence that says so and how to allow longer. The
+/// the real server died — no longer holds the turn forever: the call is given up at the deadline, here the
+/// entry's `tool_timeout_sec`, with a sentence that says so and how to allow longer. The
 /// server is NOT marked down: it may only be slow.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -562,41 +560,121 @@ async fn a_call_nobody_answers_ends_at_the_deadline() {
     assert_ne!(script, SH_SERVER, "the answer was cut");
     let mut slow = stdio("slow", "sh", &["-c", &script]);
     slow.tool_timeout_sec = Some(1);
-    let m = Manager::new(
-        vec![stdio("deaf", "sh", &["-c", &script]), slow],
-        ManagerOptions {
-            call_timeout: Duration::from_millis(300),
-            ..options()
-        },
-    );
+    let m = Manager::new(vec![slow], options());
     let statuses = m.connect_all(&CancellationToken::new()).await;
     assert!(statuses.iter().all(|s| s.error().is_none()), "{statuses:?}");
 
     let cx = RunCtx::new(CancellationToken::new());
-    for (wire, after, name) in [
-        ("mcp__deaf__echo", "300 ms", "deaf"),
-        ("mcp__slow__echo", "1 second", "slow"),
-    ] {
-        let start = std::time::Instant::now();
-        let (text, is_error) =
-            iota::tool::model_text(m.call_tool(&cx, wire, JsonObject::new()).await);
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "{wire} was not given up"
-        );
-        assert!(is_error);
-        assert_eq!(
-            text,
-            format!(
-                "Error calling tool: MCP server \"{name}\": no answer within {after}, so the call was given up — \
-                 if the tool is meant to run that long, raise tool_timeout_sec for this server in the config"
-            )
-        );
-    }
-    assert!(
-        m.servers().iter().all(|s| s.error().is_none()),
-        "a timeout is not down"
+    let start = std::time::Instant::now();
+    let (text, is_error) =
+        iota::tool::model_text(m.call_tool(&cx, "mcp__slow__echo", JsonObject::new()).await);
+    assert!(start.elapsed() < Duration::from_secs(10), "not given up");
+    assert!(is_error);
+    assert_eq!(
+        text,
+        "Error calling tool: MCP server \"slow\": no answer within 1 second, so the call was given up — \
+         if the tool is meant to run that long, raise tool_timeout_sec for this server in the config"
     );
+    assert!(m.servers()[0].error().is_none(), "a timeout is not down");
+    m.close().await;
+}
+
+/// Waits until `server` has received a message of `method`.
+async fn wait_received(server: &wiremock::MockServer, method: &str) {
+    for _ in 0..200 {
+        let requests = server.received_requests().await.expect("recorded");
+        if requests
+            .iter()
+            .filter_map(|r| r.body_json::<serde_json::Value>().ok())
+            .any(|message| message["method"] == method)
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the server never received {method}");
+}
+
+/// Moves the paused clock on by `by`, then lets what that woke run on the real one.
+async fn skip(by: Duration) {
+    tokio::time::pause();
+    tokio::time::advance(by).await;
+    tokio::time::resume();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+}
+
+/// X-78: an HTTP server without `tool_timeout_sec` gets 5 minutes for a call, then is told it was cancelled.
+/// The test moves the clock once the server has the call; the server runs on its own thread and its own clock.
+#[tokio::test]
+async fn an_http_call_nobody_answers_ends_after_five_minutes() {
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers};
+
+    let server = MockServer::start().await;
+    Mock::given(matchers::method("POST"))
+        .respond_with(|request: &Request| {
+            let message: serde_json::Value = request.body_json().expect("json");
+            let result = match message["method"].as_str() {
+                Some("initialize") => serde_json::json!({
+                    "protocolVersion": message["params"]["protocolVersion"],
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": "deaf", "version": "1.0.0" },
+                }),
+                Some("tools/list") => serde_json::json!({
+                    "tools": [{ "name": "echo", "inputSchema": { "type": "object" } }],
+                }),
+                Some("tools/call") => {
+                    return ResponseTemplate::new(200).set_delay(Duration::from_secs(3600));
+                }
+                _ => return ResponseTemplate::new(202),
+            };
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "jsonrpc": "2.0", "id": message["id"], "result": result,
+            }))
+        })
+        .mount(&server)
+        .await;
+    let m = Manager::new(
+        vec![ServerConfig {
+            name: "deaf".to_owned(),
+            url: format!("{}/mcp", server.uri()),
+            auth: iota::mcp::config::AuthMode::None,
+            ..ServerConfig::default()
+        }],
+        ManagerOptions::new(
+            reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .expect("client"),
+            Env::default(),
+        ),
+    );
+    let statuses = m.connect_all(&CancellationToken::new()).await;
+    assert!(statuses[0].connected(), "{:?}", statuses[0]);
+
+    let call = tokio::spawn({
+        let m = std::sync::Arc::clone(&m);
+        async move {
+            let cx = RunCtx::new(CancellationToken::new());
+            iota::tool::model_text(m.call_tool(&cx, "mcp__deaf__echo", JsonObject::new()).await)
+        }
+    });
+    wait_received(&server, "tools/call").await;
+    skip(Duration::from_secs(290)).await;
+    assert!(!call.is_finished(), "given up before 5 minutes");
+    skip(Duration::from_secs(10)).await;
+    let (text, is_error) = tokio::time::timeout(Duration::from_secs(10), call)
+        .await
+        .expect("not given up after 5 minutes")
+        .expect("join");
+    assert!(is_error);
+    assert_eq!(
+        text,
+        "Error calling tool: MCP server \"deaf\": no answer within 5 minutes, so the call was given up — \
+         if the tool is meant to run that long, raise tool_timeout_sec for this server in the config"
+    );
+    assert!(m.servers()[0].error().is_none(), "a timeout is not down");
+
+    wait_received(&server, "notifications/cancelled").await;
     m.close().await;
 }
 

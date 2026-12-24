@@ -36,12 +36,27 @@ use crate::text::human_duration;
 /// Default per-server connect deadline (handshake + `tools/list`).
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Default deadline of one `tools/call` (`ManagerOptions::call_timeout`; an entry's `tool_timeout_sec` overrides
-/// it). A BACKSTOP for a server that stopped answering without closing the connection — a wrapper still holding
-/// the pipe after the real server died (docs/design/mcp-child-death-research.md §2.6) — not a speed limit: 30
-/// minutes is three times Gemini CLI's 10 and six times Codex's 300 s, so a long build or crawl is not cut off,
-/// while a headless run or a bot, which have no ESC, still get their turn back (X-78).
+/// Default deadline of one `tools/call` to a stdio server (an entry's `tool_timeout_sec` overrides it). A BACKSTOP
+/// for a server that stopped answering without closing the connection — a wrapper still holding the pipe after
+/// the real server died (docs/design/mcp-child-death-research.md §2.6) — not a speed limit: 30 minutes is three
+/// times Gemini CLI's 10 and six times Codex's 300 s, so a long build or crawl is not cut off, while a headless
+/// run or a bot, which have no ESC, still get their turn back (X-78).
 pub const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_mins(30);
+
+/// Default deadline of one `tools/call` to an HTTP server (an entry's `tool_timeout_sec` overrides it): Codex's
+/// 300 s, a hard limit that progress does not extend (X-78).
+pub const DEFAULT_HTTP_CALL_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// How long one `tools/call` to this server may go unanswered: its `tool_timeout_sec`, else the default of its
+/// transport — [`DEFAULT_HTTP_CALL_TIMEOUT`] with a `url`, [`DEFAULT_CALL_TIMEOUT`] for a stdio server.
+pub(crate) fn call_timeout(cfg: &ServerConfig) -> Duration {
+    let default = if cfg.url.is_empty() {
+        DEFAULT_CALL_TIMEOUT
+    } else {
+        DEFAULT_HTTP_CALL_TIMEOUT
+    };
+    cfg.tool_timeout_sec.map_or(default, Duration::from_secs)
+}
 
 /// Default cap on the captured stderr of a stdio server (64 KiB, DIVERGENCES I-05).
 pub const DEFAULT_STDERR_CAP: usize = 64 * 1024;
@@ -272,7 +287,7 @@ impl ServerStatus {
 pub struct ServerDetail {
     /// A stdio (command) server, else an HTTP one.
     pub stdio: bool,
-    /// How long one of its calls may go unanswered (`tool_timeout_sec`, else the manager's default).
+    /// How long one of its calls may go unanswered (`tool_timeout_sec`, else its transport's default).
     pub call_timeout: Duration,
     /// What a stdio server has written to stderr so far (the kept tail); empty for HTTP or no session.
     pub stderr: String,
@@ -283,8 +298,6 @@ pub struct ServerDetail {
 pub struct ManagerOptions {
     /// Per-server connect deadline; `Elapsed` → `McpError::Timeout(connect_timeout)`.
     pub connect_timeout: Duration,
-    /// Deadline of one `tools/call` ([`DEFAULT_CALL_TIMEOUT`]); an entry's `tool_timeout_sec` overrides it.
-    pub call_timeout: Duration,
     /// HTTP client shared by every streamable-HTTP transport (built AFTER the TLS provider is installed).
     pub http: reqwest::Client,
     /// `clientInfo` of the `initialize` handshake.
@@ -307,7 +320,6 @@ impl ManagerOptions {
     pub fn new(http: reqwest::Client, env: Env) -> Self {
         Self {
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
-            call_timeout: DEFAULT_CALL_TIMEOUT,
             http,
             client_info: rmcp::model::Implementation::new(CLIENT_NAME, CLIENT_VERSION),
             stderr_cap: DEFAULT_STDERR_CAP,
@@ -625,9 +637,7 @@ impl Manager {
         .unwrap_or_default();
         Some(ServerDetail {
             stdio: cfg.url.is_empty(),
-            call_timeout: cfg
-                .tool_timeout_sec
-                .map_or(self.opts.call_timeout, Duration::from_secs),
+            call_timeout: call_timeout(cfg),
             stderr: String::from_utf8_lossy(&stderr).into_owned(),
         })
     }
@@ -1219,6 +1229,34 @@ mod tests {
             })
             .collect();
         Manager::new(configs, options())
+    }
+
+    /// X-78: 5 minutes for an HTTP server, 30 for a stdio one, `tool_timeout_sec` over either — read through
+    /// [`Manager::detail`], whose value `/tools` shows.
+    #[test]
+    fn the_call_deadline_goes_by_the_transport_unless_the_entry_sets_it() {
+        let http = ServerConfig {
+            url: "https://mcp.example/mcp".to_owned(),
+            ..ServerConfig::default()
+        };
+        let stdio = ServerConfig {
+            command: "true".to_owned(),
+            ..ServerConfig::default()
+        };
+        for (cfg, secs, shown) in [
+            (&http, None, "5 minutes"),
+            (&stdio, None, "30 minutes"),
+            (&http, Some(3600), "1 hour"),
+            (&stdio, Some(90), "90 seconds"),
+        ] {
+            let cfg = ServerConfig {
+                tool_timeout_sec: secs,
+                ..cfg.clone()
+            };
+            let m = Manager::new(vec![cfg], options());
+            let detail = m.detail(0).expect("the server");
+            assert_eq!(crate::text::human_duration(detail.call_timeout), shown);
+        }
     }
 
     fn connected(name: &str, session: Arc<dyn Session>, tools: Vec<ToolDef>) -> ServerResult {

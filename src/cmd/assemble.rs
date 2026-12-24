@@ -473,7 +473,7 @@ mod tests {
     }
 
     /// X-78: `tool_timeout_sec: 0` is rejected naming the server (the `max_tokens: 0` shape, never "no deadline");
-    /// 1 is the smallest deadline there is; absent leaves the manager's 30-minute default.
+    /// 1 is the smallest deadline there is; absent leaves the default (`mcp::manager::call_timeout`).
     #[test]
     fn a_zero_tool_timeout_is_rejected_naming_the_server() {
         let with = |secs: Option<u64>| Config {
@@ -500,10 +500,6 @@ mod tests {
 
         let (r, _) = collect(&with(None), &AgentConfig::default(), &[]);
         assert_eq!(r.expect("absent is accepted").0[0].tool_timeout_sec, None);
-        assert_eq!(
-            crate::mcp::DEFAULT_CALL_TIMEOUT,
-            std::time::Duration::from_mins(30)
-        );
 
         // Only the servers the agent selects are checked, as only they are started.
         let agent_cfg = AgentConfig {
