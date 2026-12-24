@@ -197,8 +197,10 @@ async fn close_is_idempotent_and_clears_tools() {
     let m = Manager::new(
         vec![
             stdio("fake", "sh", &["-c", SH_SERVER]),
-            // A command that exits immediately without speaking MCP: its last stderr line is the reason (X-77).
-            stdio("broken", "sh", &["-c", "echo boom >&2; exit 3"]),
+            // A command that exits without speaking MCP: its last stderr line is the reason (X-77). It reads
+            // the `initialize` line first: gone before that write, rmcp reports a broken pipe instead of the
+            // closed connection pinned below.
+            stdio("broken", "sh", &["-c", "read -r _; echo boom >&2; exit 3"]),
         ],
         ManagerOptions {
             connect_timeout: Duration::from_secs(10),
