@@ -2644,6 +2644,242 @@ async fn tools_reconnects_a_server_from_its_page() {
     manager.close().await;
 }
 
+/// A chat over one HTTP server `nb` at `url`, whose home and `$BROWSER` are the test's, driven by `script`
+/// (handed the wait for a printed line that starts so). The manager connects first, as at startup.
+#[cfg(unix)]
+async fn run_tools_over_http(
+    url: String,
+    home: &Path,
+    browser: &str,
+    script: impl FnOnce(&dyn Fn(&'static str) -> Reply) -> Vec<Reply>,
+) -> (Fixture, Arc<iota::mcp::Manager>) {
+    use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
+
+    let dirs = iota::app::HostDirs {
+        home: Some(home.to_owned()),
+        cwd: Some(home.to_owned()),
+        temp: std::env::temp_dir(),
+        cache: Some(home.join(".cache")),
+        exe: None,
+    };
+    let env = iota::app::env::Env::fixed(&[("BROWSER", browser)]).with_dirs(dirs);
+    let manager = iota::mcp::Manager::new(
+        vec![iota::mcp::config::ServerConfig {
+            name: "nb".to_owned(),
+            url,
+            ..iota::mcp::config::ServerConfig::default()
+        }],
+        iota::mcp::ManagerOptions::new(reqwest::Client::new(), env),
+    );
+    manager.connect_all(&CancellationToken::new()).await;
+
+    let ui: Arc<OnceLock<Arc<ScriptedUi>>> = Arc::default();
+    let until = |start: &'static str| {
+        let ui = Arc::clone(&ui);
+        Reply::Pause(Arc::new(move || {
+            let ui = ui.get().expect("the ui");
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !printed(ui).iter().any(|l| l.starts_with(start)) {
+                assert!(
+                    Instant::now() < deadline,
+                    "{start:?} was never printed: {:?}",
+                    printed(ui)
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }))
+    };
+    let f = Fixture::new(script(&until));
+    ui.set(Arc::clone(&f.ui)).ok().expect("set once");
+    let mut params = f.params(provider("gpt-4o", Ok(vec![])), f.session(None));
+    let snapshot = Arc::clone(&manager);
+    params.mcp = McpHooks {
+        servers: Some(Arc::new(move || snapshot.servers())),
+        events: None,
+        manager: Some(Arc::clone(&manager)),
+    };
+    iota::repl::run(params).await.expect("exit");
+    (f, manager)
+}
+
+/// The prompt lines of the pages of `nb` a run opened, in order.
+#[cfg(unix)]
+fn nb_prompts(ui: &ScriptedUi) -> Vec<String> {
+    surfaces(ui)
+        .iter()
+        .map(|s| &s.panels[0])
+        .filter(|p| p.title == "nb")
+        .map(|p| p.prompt.clone())
+        .collect()
+}
+
+/// X-79: Enter on the page of a server that needs a login reconnects first and, that failing for want of the
+/// login, runs `iota mcp login`'s flow: its steps are notices, the URL on a row of its own; leaving the page
+/// does not cancel it, a second Enter starts no second one, and it ends as a reconnect does. The browser is
+/// held back by a file until the page has been left and opened again.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tools_logs_in_when_a_reconnect_needs_it() {
+    let mock = crate::common::oauth_mock::start(3600).await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (stub, go) = (tmp.path().join("browser.sh"), tmp.path().join("go"));
+    std::fs::write(
+        &stub,
+        format!(
+            "while [ ! -e '{}' ]; do sleep 0.05; done\nexec curl -sL \"$1\"\n",
+            go.display()
+        ),
+    )
+    .expect("write");
+    let browser = format!("sh {}", stub.display());
+    let (f, manager) = run_tools_over_http(mock.mcp_url(), tmp.path(), &browser, |until| {
+        vec![
+            input("/tools"),
+            enter(1),
+            Reply::EnterAction, // reconnect: needs login, so the login starts
+            until("Open this URL to log in:"),
+            esc(),
+            enter(1),
+            Reply::EnterAction, // ignored: the login is under way
+            Reply::Pause(Arc::new(move || {
+                std::fs::write(&go, "").expect("let the browser go");
+            })),
+            until("MCP nb reconnected"),
+            esc(),
+            enter(1),
+            esc(),
+            esc(),
+            Reply::Interrupted,
+        ]
+    })
+    .await;
+
+    assert_eq!(
+        nb_prompts(&f.ui),
+        [
+            "Enter: reconnect · Esc: back",
+            "Logging in… · Esc: back",
+            "Reconnected · 1 tool · Enter: reconnect · Esc: back",
+        ]
+    );
+    let lines = printed(&f.ui);
+    let at = lines
+        .iter()
+        .position(|l| l.starts_with("Redirect: http://127.0.0.1:"))
+        .unwrap_or_else(|| panic!("no login step: {lines:?}"));
+    assert_eq!(lines[at + 1], "Client: cid-1 (dynamic registration)");
+    assert_eq!(lines[at + 2], "Open this URL to log in:");
+    assert!(
+        lines[at + 3].starts_with(&format!("  {}/authorize?", mock.base())),
+        "{}",
+        lines[at + 3]
+    );
+    assert!(
+        lines[at + 4].starts_with("Logged in to nb; the token expires in "),
+        "{}",
+        lines[at + 4]
+    );
+    assert_eq!(lines[at + 5], "MCP nb reconnected · 1 tool");
+    assert!(
+        !lines.iter().any(|l| l.contains('⚠')),
+        "the reconnect that asked for the login is no failure to report: {lines:?}"
+    );
+    // Each row carries its own style: none opens one row and closes on the next.
+    let raw: Vec<String> =
+        f.ui.events()
+            .into_iter()
+            .filter_map(|e| match e {
+                UiEvent::Print(lines) => Some(lines),
+                _ => None,
+            })
+            .flatten()
+            .filter(|l| l.contains("Open this URL") || l.contains("/authorize?"))
+            .collect();
+    assert_eq!(raw.len(), 2);
+    for row in raw {
+        assert!(
+            row.starts_with("\x1b[2m") && row.ends_with("\x1b[0m"),
+            "{row:?}"
+        );
+    }
+    assert_eq!(mock.state().registered.len(), 1, "one login");
+    assert!(manager.servers()[0].connected());
+    assert!(tmp.path().join(".iota/mcp/auth/nb.json").exists());
+    manager.close().await;
+}
+
+/// X-79: a login that fails is a reconnect that failed — why, on the page's prompt and in one transcript line.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tools_says_why_a_login_failed() {
+    use crate::common::oauth_mock::{Options, Refusal, start_with};
+    let mock = start_with(Options {
+        refusal: Some(Refusal {
+            error: "access_denied".to_owned(),
+            description: Some("not on the list".to_owned()),
+            uri: None,
+        }),
+        ..Options::default()
+    })
+    .await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (f, manager) = run_tools_over_http(mock.mcp_url(), tmp.path(), "curl -sL", |until| {
+        vec![
+            input("/tools"),
+            enter(1),
+            Reply::EnterAction,
+            until("⚠ MCP nb: "),
+            esc(),
+            enter(1),
+            esc(),
+            esc(),
+            Reply::Interrupted,
+        ]
+    })
+    .await;
+    let why = "login failed: the authorization server refused: access_denied — not on the list";
+    assert_eq!(
+        nb_prompts(&f.ui)[1],
+        format!("Reconnect failed: {why} · Enter: try again · Esc: back")
+    );
+    let lines = printed(&f.ui);
+    assert!(lines.contains(&format!("⚠ MCP nb: {why}")), "{lines:?}");
+    assert!(manager.servers()[0].login_required);
+    manager.close().await;
+}
+
+/// X-79: a reconnect that fails for another reason starts no login, though the server's host offers one.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tools_does_not_log_in_for_another_failure() {
+    let mock = crate::common::oauth_mock::start(3600).await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let gone = format!("{}/gone", mock.base()); // a 404
+    let (f, manager) = run_tools_over_http(gone, tmp.path(), "curl -sL", |until| {
+        vec![
+            input("/tools"),
+            enter(1),
+            Reply::EnterAction,
+            until("⚠ MCP nb: "),
+            esc(),
+            esc(),
+            Reply::Interrupted,
+        ]
+    })
+    .await;
+    let lines = printed(&f.ui);
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.starts_with("Redirect: ") || l.contains("login failed")),
+        "{lines:?}"
+    );
+    assert!(!manager.servers()[0].login_required);
+    assert_eq!(mock.state().registered, Vec::<String>::new());
+    manager.close().await;
+}
+
 // ---------------------------------------------------------------------------
 // the MCP failure relay
 // ---------------------------------------------------------------------------

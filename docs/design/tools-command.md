@@ -31,7 +31,7 @@ Status: **已实现（2026-10-15，分支 `mcp-child-death`，已合并 `8535fd5
            二级 View 面板（标题 = 来源名） ──Esc──► 回到一级，光标停在原来那一行
               │ Enter
               ▼
-           服务器页：开始重连（后台），页面原地不动、继续刷新（§6）
+           服务器页：开始重连（后台），需要登录就接着登录（§7），页面原地不动、继续刷新（§6）
            built in 页：等同 Esc
 ```
 
@@ -91,8 +91,10 @@ Status: **已实现（2026-10-15，分支 `mcp-child-death`，已合并 `8535fd5
 | 没有 manager（没配 MCP 的构建、多数单测） | `Esc: back` |
 | 可以重连 | `Enter: reconnect · Esc: back` |
 | 重连中 | `Reconnecting… · Esc: back` |
+| 重连发现需要登录，登录进行中（§7） | `Logging in… · Esc: back` |
 | 重连成功 | `Reconnected · N tools · Enter: reconnect · Esc: back` |
 | 重连失败 | `Reconnect failed: <X-77 概要> · Enter: try again · Esc: back` |
+| 登录失败 | `Reconnect failed: login failed: <登录的错误> · Enter: try again · Esc: back` |
 
 **`built in` 页**：内置工具没有服务器，也就没有 endpoint、认证、stderr，没有可以重连的东西。所以这一页只有三样：`status available`；`source the tools iota ships with — no server behind them, so nothing to reconnect`；工具列表。提示行是 `Esc: back`，按 Enter 等同 Esc。
 
@@ -119,7 +121,7 @@ why
 
 - **在哪触发**：只在二级的服务器页，按 Enter。一级的 Enter 已经用来「进入」了；如果在一级也能重连，就得新增按键，而新增按键要动 `src/ui/`。
 - **形式**：按键触发，不做成「一行可选」。`View` 面板的行不可选，若改用 `List` 面板放一行「Reconnect」，详情和工具就都成了可选行，Enter 在它们上面没有意义。
-- **执行**：`Manager::reconnect(name)` 在后台任务里跑：先关掉旧 session（同一时刻只有一份服务器进程），再在同样的 30 秒截止时间下重新连接。页面不关（2026-11-27 起，§6），靠刷新显示 `Reconnecting…` 和状态的变化。同一个服务器的重连正在进行时，再按 Enter 不会重复启动。
+- **执行**：`Manager::reconnect(name)` 在后台任务里跑：先关掉旧 session（同一时刻只有一份服务器进程），再在同样的 30 秒截止时间下重新连接。页面不关（2026-11-27 起，§6），靠刷新显示 `Reconnecting…` 和状态的变化。同一个服务器的重连（或它带起的登录）正在进行时，再按 Enter 不会重复启动。重连失败且服务器需要登录时，同一个任务接着跑登录（2026-12-25 起，§7）。
 - **终态**（2026-10-16 起，§5）：
 
   | 重连前 | 进行中 | 成功 | 失败 |
@@ -316,3 +318,15 @@ MCP flaky reconnected · 2 tools
 - `tests/repl/commands.rs::tools_reconnects_a_server_from_its_page`：经 `ScriptedUi` 的新回复 `Reply::EnterAction`（执行面板的 enter 动作、surface 不关，下一条回复回答同一次调用），每个页面只开一次（共 5 个 surface，原来是 7 个）。
 - tmux 场景 57（`57-tools-reconnect.sh`）：一个启动 2 秒后失败的 stdio 服务器。100×40：Enter 之后，页面标题行、提示行、状态行、`why (last attempt)`、`tools (0)` 都在 Enter 之前的同一行；重连再失败，仍在同一行。100×16（页面要滚动）：`G` 到底，Enter 之后页脚 `(none)` 停在原行、顶部仍在屏外。红绿：`src/` 换回 `fe69768` 跑这个场景，8 条红——上沿下移 6 行（24 → 30），滚动回到顶部。
 
+## 7. 2026-12-25：重连发现需要登录，就接着登录
+
+所有者的决定（2026-12-24）：「先试重连，仍 needs login 再自动登录」。之前 Enter 只重连，需要登录的服务器只会再失败一次，用户得去另一个终端跑 `iota mcp login <name>` 再回来。
+
+- **流程**：Enter 仍然先 `Manager::reconnect`。连上了，或因为别的原因失败，都与以前一样。失败而且结果的 `login_required` 为真（从没登录过，或存的登录被拒绝、过期），同一个后台任务接着跑 `Manager::login`，也就是 `iota mcp login <name>` 的流程：发现、浏览器（`$BROWSER` 优先）、回环回调、存 token、再重连一次。这次重连不管结果如何都不会再触发登录。
+- **Enter 仍只有一个含义**：重连。登录是重连需要时的一步，所以提示行还是 `Enter: reconnect`。
+- **离开页面不取消登录**：取消令牌是新建的，不是回合的；没人理会的登录由流程自己的 5 分钟截止时间结束。
+- **转录**：登录的每一步到了就写一条灰色 notice：`Redirect: …`、`Client: …`、`Open this URL to log in:`、`Logged in to <name>…`。URL 单独占一行，折了行也能整条复制；浏览器起不来时多一行 `(the browser could not be started: …)`，URL 已经在屏幕上了。触发登录的那次重连失败不写红色的 `⚠` 行，因为它说的正是「去跑 `iota mcp login`」。
+- **结果**：成功与重连成功相同（`Reconnected · N tools`，转录 `MCP <name> reconnected · N tools`）。登录没成，提示行是 `Reconnect failed: login failed: <错误>`，转录是 `⚠ MCP <name>: login failed: <错误>`；登录成了但重连没成，与普通的重连失败相同。
+- **不包括**：CLI 那条「把重定向 URL 粘贴回来」的路。会话内只有浏览器加回环监听，所以浏览器必须能访问 iota 所在机器的 `127.0.0.1`；经 ssh 使用时，仍要在 CLI 里登录。
+
+测试（`tests/repl/commands.rs`，真实的 OAuth mock，`$BROWSER` 是跟随重定向的 curl）：`tools_logs_in_when_a_reconnect_needs_it`（提示行三个状态、转录的步骤、离开页面不取消、第二次 Enter 不重复启动、token 落盘）、`tools_says_why_a_login_failed`、`tools_does_not_log_in_for_another_failure`；`repl::commands::tools::tests::the_page_prompt_says_how_a_reconnect_stands`。

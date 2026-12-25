@@ -242,7 +242,8 @@ pub enum Reply {
     Feed(Input),
     /// `read_input` runs this with the loop idle (between turns — a test acting on the world there, e.g. copying
     /// the session as a kill at that instant would leave it), then resolves with the next reply. Like
-    /// [`Reply::Feed`], it answers a `take_queued_messages` with nothing typed ahead.
+    /// [`Reply::Feed`], it answers a `take_queued_messages` with nothing typed ahead. On an open surface it
+    /// runs with the surface up, and the next reply answers the same `tabbed` call.
     Pause(std::sync::Arc<dyn Fn() + Send + Sync>),
     /// The idle prompt with nothing typed and nothing enqueued: `read_input` parks until ITS token is
     /// cancelled, then resolves `Err(Cancelled)` — what the live facade does when the loop revokes a parked
@@ -447,7 +448,12 @@ impl Ui for ScriptedUi {
             Err(UiError::Closed)
         } else {
             let mut reply = self.pop("tabbed");
-            while matches!(reply, Reply::EnterAction) {
+            while matches!(reply, Reply::EnterAction | Reply::Pause(_)) {
+                if let Reply::Pause(f) = reply {
+                    f();
+                    reply = self.pop("tabbed");
+                    continue;
+                }
                 let enter = spec
                     .panels
                     .first_mut()
@@ -460,14 +466,13 @@ impl Ui for ScriptedUi {
             }
             match reply {
                 Reply::Tabbed(t) => Ok(t),
-                Reply::EnterAction => unreachable!("consumed above"),
+                Reply::EnterAction | Reply::Pause(_) => unreachable!("consumed above"),
                 Reply::Interrupted => Err(UiError::Interrupted),
                 Reply::Closed => Err(UiError::Closed),
                 Reply::Input(_)
                 | Reply::Queued(_)
                 | Reply::Enqueued
                 | Reply::Feed(_)
-                | Reply::Pause(_)
                 | Reply::Idle
                 | Reply::Elapse(_) => {
                     panic!("ScriptedUi: tabbed got a non-tabbed reply")

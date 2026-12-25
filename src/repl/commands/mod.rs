@@ -35,8 +35,8 @@
 //! No management command joins the table — `/allow` (X-111) is not one: a grant answers a
 //! question only the chat asks, the one door a sandboxed shell has since it cannot be prompted mid-run, and
 //! no config file holds it. Otherwise: `/mcp` (with `/mcp login|logout`) was here from 2026-09-18 to
-//! 2026-09-20 and left again — `/tools` lists every server's state and reconnects one from its page
-//! (X-79), a login is `iota mcp login <name>` from a shell, and configuration is for the config toolset,
+//! 2026-09-20 and left again — `/tools` lists every server's state and reconnects one from its page,
+//! logging in when that is what it needs (X-79), and configuration is for the config toolset,
 //! not a slash command (DIVERGENCES X-42).
 //!
 //! One row comes and goes at RUN time: `/jobs` exists while a background job runs and not otherwise

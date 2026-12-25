@@ -745,14 +745,13 @@ impl Manager {
         }
     }
 
-    /// `iota mcp login`'s flow for server `name`, driven from inside a run — the in-session entry, kept for the
-    /// config toolset (brain page `config-tools`) now that the chat has no `/mcp login` (X-42): the browser,
-    /// the loopback callback, the store — then [`reconnect`](Self::reconnect). `report` receives the flow's
+    /// `iota mcp login`'s flow for server `name`, driven from inside a run — by a `/tools` page whose reconnect
+    /// found that the server needs a login (X-79): the browser, the loopback callback, the store — then [`reconnect`](Self::reconnect). `report` receives the flow's
     /// steps (the URL to open) as lines. `Err` is the text to show; `Ok` is the reconnected status.
     pub async fn login(
         &self,
         name: &str,
-        report: &mut dyn FnMut(String),
+        report: &mut (dyn FnMut(String) + Send),
         cancel: &CancellationToken,
     ) -> Result<ServerStatus, String> {
         let cfg = self

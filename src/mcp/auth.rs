@@ -643,7 +643,7 @@ impl From<AuthError> for LoginError {
 /// The whole flow (module doc). The store is written by the exchange; the outcome reads it back.
 pub async fn login(
     req: LoginRequest<'_>,
-    report: &mut dyn FnMut(LoginStep),
+    report: &mut (dyn FnMut(LoginStep) + Send),
 ) -> Result<LoginOutcome, LoginError> {
     let LoginRequest {
         name,

@@ -96,9 +96,8 @@ pub struct McpHooks {
     /// Terminal connect statuses (the MCP reporter task drains it).
     pub events: Option<tokio::sync::mpsc::Receiver<McpEvent>>,
     /// The manager itself: the in-session entry to `Manager::login`/`logout`/`reconnect` (a reconnect changes
-    /// the live tool set, which only the manager can do). No slash command calls it since `/mcp` left (X-42);
-    /// it is wired for the config toolset (brain page `config-tools`), which logs a server in from inside a
-    /// chat. `None` = no servers in this run.
+    /// the live tool set, which only the manager can do). A server's `/tools` page reconnects it and logs in
+    /// to it (X-79); the config toolset (brain page `config-tools`) is to call it too. `None` = no servers in this run.
     pub manager: Option<Arc<crate::mcp::Manager>>,
 }
 

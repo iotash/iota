@@ -5,7 +5,8 @@
 //! naming it, counting its tools and saying how it stands; Enter opens that source's page, Esc closes. The
 //! page is a `View` panel: the server's details (status and why, endpoint, transport, auth, tool names,
 //! call deadline, its stderr) above its tools; Enter there reconnects the server (`Manager::reconnect`, in
-//! the background — the page shows it happening), Esc goes back to the list with the cursor on the row it
+//! the background — the page shows it happening) and, when that finds the server needs a login, logs in to it
+//! (`Manager::login`, `iota mcp login`'s flow), Esc goes back to the list with the cursor on the row it
 //! came from. Both levels re-render every 500 ms, so a background connect, a server going down and a
 //! reconnect all show without reopening anything.
 //!
@@ -19,8 +20,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
 
+use tokio_util::sync::CancellationToken;
+
 use crate::mcp::config::AuthMode;
 use crate::mcp::{Manager, ServerDetail, ServerState, ServerStatus};
+use crate::repl::render::mcpreport::notice_line;
 use crate::repl::render::styles::{bold, dim, green, red, yellow};
 use crate::repl::render::transcript::Transcript;
 use crate::repl::run::{AllowRows, Repl};
@@ -432,10 +436,19 @@ pub(crate) fn built_in_page(dispatch: &dyn Dispatcher, servers: &[ServerStatus])
 pub(crate) enum Reconnect {
     /// `Manager::reconnect` is running.
     Running,
+    /// The server needs a login: `Manager::login` is running, which ends in a reconnect of its own.
+    LoggingIn,
     /// It connected, with this many tools.
     Done(usize),
     /// It did not: the summary of why (X-77's words).
     Failed(String),
+}
+
+impl Reconnect {
+    /// Whether it is still under way — Enter then starts nothing.
+    fn busy(&self) -> bool {
+        matches!(self, Self::Running | Self::LoggingIn)
+    }
 }
 
 /// The reconnects of one `/tools`, by server index; the background task writes, the page's refresh reads.
@@ -450,6 +463,7 @@ pub(crate) fn page_prompt(can_reconnect: bool, reconnect: Option<&Reconnect>) ->
         (false, _) => "Esc: back".to_owned(),
         (true, None) => "Enter: reconnect · Esc: back".to_owned(),
         (true, Some(Reconnect::Running)) => "Reconnecting… · Esc: back".to_owned(),
+        (true, Some(Reconnect::LoggingIn)) => "Logging in… · Esc: back".to_owned(),
         (true, Some(Reconnect::Done(n))) => format!(
             "Reconnected · {n} tool{} · Enter: reconnect · Esc: back",
             if *n == 1 { "" } else { "s" }
@@ -463,8 +477,9 @@ pub(crate) fn page_prompt(can_reconnect: bool, reconnect: Option<&Reconnect>) ->
 /// Reconnects server `i` in the background on `rt` — the page stays open and shows it (the page's Enter
 /// action runs on the UI loop thread, outside the runtime) — and records the outcome,
 /// in the transcript too: `MCP <name> reconnected · N tools`, or the startup notice's own line
-/// (`⚠ MCP <name>: <summary> · details in /tools`). A reconnect already running is left to finish. Its end is
-/// a server's status resolving: `rows` re-issues the `/allow` rows (docs/design/allow-completion.md §7).
+/// (`⚠ MCP <name>: <summary> · details in /tools`). A reconnect that finds the server needs a login goes on to
+/// log in to it ([`log_in`]), and the login's outcome is the reconnect's. One already under way is left to
+/// finish. Its end is a server's status resolving: `rows` re-issues the `/allow` rows (docs/design/allow-completion.md §7).
 fn start_reconnect(
     rt: &tokio::runtime::Handle,
     manager: &Arc<Manager>,
@@ -479,7 +494,7 @@ fn start_reconnect(
     };
     {
         let mut map = lock(reconnects);
-        if map.get(&i) == Some(&Reconnect::Running) {
+        if map.get(&i).is_some_and(Reconnect::busy) {
             return;
         }
         map.insert(i, Reconnect::Running);
@@ -488,29 +503,65 @@ fn start_reconnect(
     let reconnects = Arc::clone(reconnects);
     let tr = Arc::clone(tr);
     rt.spawn(async move {
-        let outcome = match manager.reconnect(&name).await {
-            Some(st) if st.connected() => {
-                tr.notice(&format!(
+        let mut landed = manager
+            .reconnect(&name)
+            .await
+            .ok_or_else(|| format!("no MCP server named {name:?} in this run"));
+        if landed
+            .as_ref()
+            .is_ok_and(|st| !st.connected() && st.login_required)
+        {
+            lock(&reconnects).insert(i, Reconnect::LoggingIn);
+            landed = log_in(&manager, &name, &tr).await;
+        }
+        let (outcome, line) = match &landed {
+            Ok(st) if st.connected() => (
+                Reconnect::Done(st.tool_count),
+                format!(
                     "MCP {name} reconnected · {} tool{}",
                     st.tool_count,
                     if st.tool_count == 1 { "" } else { "s" }
-                ));
-                Reconnect::Done(st.tool_count)
-            }
-            Some(st) => {
+                ),
+            ),
+            Ok(st) => {
                 let (summary, detail) = st.failure().unwrap_or_default();
-                tr.error(&crate::repl::render::mcpreport::notice_line(
-                    &name,
-                    summary,
-                    !detail.is_empty(),
-                ));
-                Reconnect::Failed(summary.to_owned())
+                (
+                    Reconnect::Failed(summary.to_owned()),
+                    notice_line(&name, summary, !detail.is_empty()),
+                )
             }
-            None => Reconnect::Failed(format!("no MCP server named {name:?} in this run")),
+            Err(why) => (
+                Reconnect::Failed(why.clone()),
+                notice_line(&name, why, false),
+            ),
         };
-        rows.issue();
+        // The page first: whoever reads the line finds the page saying the same.
         lock(&reconnects).insert(i, outcome);
+        if landed.is_ok_and(|st| st.connected()) {
+            tr.notice(&line);
+        } else {
+            tr.error(&line);
+        }
+        rows.issue();
     });
+}
+
+/// Logs in to server `name` (`Manager::login`: the browser, the loopback callback, the token store, a
+/// reconnect), each step a notice as it comes — the URL on a row of its own, so it copies whole when the
+/// browser cannot be started. Leaving the page does not cancel it: the flow's own deadline ends it. `Err` is
+/// why there was no login, on one line.
+async fn log_in(manager: &Manager, name: &str, tr: &Transcript) -> Result<ServerStatus, String> {
+    let mut report = |step: String| {
+        // Row by row: a style does not carry over a newline.
+        tr.notice_lines(&step.split('\n').map(dim).collect::<Vec<_>>());
+    };
+    manager
+        .login(name, &mut report, &CancellationToken::new())
+        .await
+        .map_err(|e| {
+            let e = e.split_whitespace().collect::<Vec<_>>().join(" ");
+            format!("login failed: {e}")
+        })
 }
 
 // ---------------------------------------------------------------- the command
@@ -988,6 +1039,10 @@ pub(crate) mod tests {
             "Reconnecting… · Esc: back"
         );
         assert_eq!(
+            page_prompt(true, Some(&Reconnect::LoggingIn)),
+            "Logging in… · Esc: back"
+        );
+        assert_eq!(
             page_prompt(true, Some(&Reconnect::Done(3))),
             "Reconnected · 3 tools · Enter: reconnect · Esc: back"
         );
@@ -1000,6 +1055,15 @@ pub(crate) mod tests {
             ),
             "Reconnect failed: \"sh\" exited during startup: boom · Enter: try again · Esc: back"
         );
+        // Enter starts nothing while one is under way, its login included; once it has landed it does.
+        for (state, busy) in [
+            (Reconnect::Running, true),
+            (Reconnect::LoggingIn, true),
+            (Reconnect::Done(1), false),
+            (Reconnect::Failed("boom".to_owned()), false),
+        ] {
+            assert_eq!(state.busy(), busy, "{state:?}");
+        }
     }
 
     // X-79: Enter on a failed server's page retries it, and the state it goes to (connecting for one that

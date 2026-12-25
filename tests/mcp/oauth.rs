@@ -508,8 +508,7 @@ async fn the_refresh_guard_is_exclusive_and_released_on_drop() {
         .expect("lock");
 }
 
-/// `Manager::login` from a run — the in-session entry the config toolset is to call (no slash command does,
-/// X-42) — drives the same flow through `$BROWSER` and
+/// `Manager::login` from a run — what a `/tools` page calls when its reconnect needs a login (X-79) — drives the same flow through `$BROWSER` and
 /// reconnects the server; `Manager::logout` takes it down again.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

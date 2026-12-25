@@ -3,6 +3,17 @@
 All notable changes to iota are recorded here. The same notes, rendered, are at
 <https://iota.sh/changelog>.
 
+## Unreleased
+
+### Added
+
+- **Reconnecting an MCP server from `/tools` logs in when it has to.**
+  Enter on a server's page still reconnects first. When the server then
+  needs a login (there was none, or the stored one was rejected), iota
+  starts the login of `iota mcp login <name>` by itself: it opens the
+  browser, waits for it to come back and reconnects. The steps, with the
+  URL to open by hand, are in the conversation.
+
 ## 0.17.0 - 2026-12-24
 
 ### Added
