@@ -67,14 +67,16 @@ global-artifacts-jobs = ["./verify-macos-signing"]
 github-build-setup = "../build-setup.yml"
 
 # Runner overrides for targets dist already knows. dist 0.33.0's `KNOWN_GITHUB_RUNNERS` still sends
-# `aarch64-apple-darwin` to `macos-14`, an image GitHub retires on 2026-11-02 (with brownouts —
-# jobs on it simply fail — before that), so a tag pushed then would go red on this one build.
-# `macos-15` is the same arm64 hardware one OS newer; the string form keeps the host triple dist
-# infers, and the matrix is computed by `plan` at release time, so `release.yml` does not change.
+# `aarch64-apple-darwin` to `macos-14`, an image GitHub retired on 2026-11-02, so without the
+# override every tag would go red on this one build. `macos-26` is the current arm64 image (GA
+# 2026-02-26, what `macos-latest` points to); `macos-15` is the next to go — deprecation starts
+# 2027-08-02, retirement is 2027-11-29 (actions/runner-images#15456). The string form keeps the
+# host triple dist infers, and the matrix is computed by `plan` at release time, so `release.yml`
+# does not change.
 #
-# `x86_64-apple-darwin` leaves `macos-15-intel`, the last Intel image, which GitHub retires around
-# 2027-08; keeping it would hang every release on that date. It now cross-compiles on the same
-# arm64 `macos-15`: Apple clang targets both architectures, so aws-lc-sys builds through `cc`
+# `x86_64-apple-darwin` leaves `macos-15-intel`, the last Intel image, which GitHub retires on the
+# same 2027-11-29; keeping it would fail every release from that date. It now cross-compiles on the same
+# arm64 `macos-26`: Apple clang targets both architectures, so aws-lc-sys builds through `cc`
 # (no CMake, no NASM) and the result is a plain x86_64 binary with the same 10.12 floor and the
 # same dylibs as the native build. Same string form as above — dist infers the runner's own host
 # (`aarch64-apple-darwin`) and, seeing host and target differ, has rustup add the x86_64 std
@@ -88,8 +90,8 @@ github-build-setup = "../build-setup.yml"
 # move straight to `ubuntu-24.04`. Unlike the string overrides above, this one is baked into
 # `release.yml`'s `runs-on:` lines, so the file was regenerated with it.
 [dist.github-custom-runners]
-aarch64-apple-darwin = "macos-15"
-x86_64-apple-darwin = "macos-15"
+aarch64-apple-darwin = "macos-26"
+x86_64-apple-darwin = "macos-26"
 global = "ubuntu-24.04"
 
 # The two Linux builds run on `ubuntu-24.04(-arm)` but inside a manylinux_2_28 container
