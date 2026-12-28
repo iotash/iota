@@ -34,6 +34,13 @@ pub trait Layout: Send + Sync {
     /// around its text, a table's cells). A row wider than `width` is wrapped by the screen, but a
     /// layout fits its rows itself — that is the point of having one.
     fn lines(&self, width: usize) -> Vec<Line>;
+
+    /// The rows written into the main screen's history (`Ctrl+O`, the exit) where they are not the
+    /// drawn ones: a picture's, which only the alternate screen was sent. `None`: those of
+    /// [`Layout::lines`].
+    fn written(&self) -> Option<Vec<Line>> {
+        None
+    }
 }
 
 /// One unit of the conversation (module docs).
@@ -106,6 +113,22 @@ impl Block {
             Self::Laid(l) => l.lines(width),
             Self::Live(l) => l.layout.lines(width),
         }
+    }
+
+    /// The block's display lines at `width` for the main screen's history, where they are not
+    /// [`Block::display`]'s ([`Layout::written`]).
+    pub fn written(&self, width: usize) -> Option<Vec<Line>> {
+        let lines = match self {
+            Self::Row(_) => None,
+            Self::Laid(l) => l.written(),
+            Self::Live(l) => l.layout.written(),
+        }?;
+        Some(
+            lines
+                .into_iter()
+                .flat_map(|l| screen_wrap(l, width))
+                .collect(),
+        )
     }
 
     /// The block's display lines at `width`: its laid-out lines, every one wider than `width`

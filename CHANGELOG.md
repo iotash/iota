@@ -7,12 +7,26 @@ All notable changes to iota are recorded here. The same notes, rendered, are at
 
 ### Added
 
+- **Pictures in the conversation are real pictures in Ghostty and kitty.**
+  A generated image is drawn by the terminal in its own pixels, in the same
+  space the colored blocks took. The blocks are still what every other
+  terminal shows, tmux and screen included, and what you see with
+  `NO_COLOR`, while an image is still being generated, in the `/edit`
+  picker, in what `Ctrl+O` and the exit write to the scrollback, and for
+  all but the last 8 pictures. `IOTA_IMAGES=off` turns the real pictures
+  off; `IOTA_IMAGES=kitty` turns them on in a terminal iota does not know
+  that supports the Kitty graphics protocol with Unicode placeholders.
 - **Reconnecting an MCP server from `/tools` logs in when it has to.**
   Enter on a server's page still reconnects first. When the server then
   needs a login (there was none, or the stored one was rejected), iota
   starts the login of `iota mcp login <name>` by itself: it opens the
   browser, waits for it to come back and reconnects. The steps, with the
   URL to open by hand, are in the conversation.
+
+### Changed
+
+- **Selecting over a picture copies its caption only**, not the block
+  characters it was drawn with.
 
 ## 0.17.0 - 2026-12-24
 

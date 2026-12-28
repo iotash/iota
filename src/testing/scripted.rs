@@ -88,6 +88,15 @@ pub enum UiEvent {
     Close,
     /// [`Ui::call_body`] with the rows.
     CallBody(Vec<String>),
+    /// [`Ui::image`] with the cells the picture is placed on.
+    Image {
+        /// Its columns.
+        cols: usize,
+        /// Its rows.
+        rows: usize,
+    },
+    /// [`Ui::drop_images`].
+    DropImages,
     /// [`Ui::set_progress`].
     Progress(ProgressState),
     /// [`Ui::notify`] with the SANITIZED text.
@@ -700,6 +709,17 @@ impl Ui for ScriptedUi {
 
     fn call_body(&self, rows: Vec<String>) {
         self.record(UiEvent::CallBody(rows));
+    }
+
+    fn image(&self, picture: crate::ui::facade::Picture) {
+        self.record(UiEvent::Image {
+            cols: picture.cols,
+            rows: picture.rows,
+        });
+    }
+
+    fn drop_images(&self) {
+        self.record(UiEvent::DropImages);
     }
 
     fn set_progress(&self, s: ProgressState) {

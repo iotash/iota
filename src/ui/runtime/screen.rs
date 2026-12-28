@@ -26,6 +26,9 @@
 //!   holds the links of the frame the screen shows, opens one once per run of cells the diff
 //!   writes and closes it after them, so nothing else is ever written inside a link. A cell
 //!   whose link alone changed is written too. The mouse is hit-tested against the same links.
+//! - **A picture** the terminal draws itself ([`images`]) is text in the conversation like any other;
+//!   its data is written once, in the batch of the frame that first can show it, and again after each
+//!   way into the alternate screen.
 //! - **A resize** is a size handed to the backend; the next draw clears the screen and repaints
 //!   every cell, at a changed size or the one it last drew. No cursor query is ever made ([`Out`]
 //!   answers ratatui's own `get_cursor_position` from the last position it set).
@@ -38,7 +41,7 @@
 
 use std::io::{self, Write};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use crossterm::queue;
@@ -68,7 +71,11 @@ pub(crate) static ALT_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// [`ALT_ACTIVE`], so `restore_terminal` (a panic, a forced exit) ends it rather than leave it
 /// holding the terminal.
 #[cfg(unix)]
-pub(crate) static LENT_TO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub(crate) static LENT_TO: AtomicU32 = AtomicU32::new(0);
+
+/// The ids of the pictures the alternate screen was sent, 0 for none — kept beside [`ALT_ACTIVE`], for
+/// `restore_terminal`.
+pub(crate) static IMAGES_SENT: [AtomicU32; IMAGE_CAP] = [const { AtomicU32::new(0) }; IMAGE_CAP];
 
 /// The bytes that hand the main screen back: the cursor shown, the alternate screen left.
 pub(crate) const LEAVE: &[u8] = b"\x1b[?25h\x1b[?1049l";
@@ -199,6 +206,8 @@ pub(crate) struct Screen<W: Write> {
     pressed: Option<Arc<str>>,
     /// The links clicked, each waiting out the time a double-click has to show itself.
     opening: Vec<Opening>,
+    /// The pictures the terminal draws itself.
+    images: Images,
 }
 
 /// A clicked link that is about to be opened.
@@ -278,6 +287,7 @@ impl<W: Write> Screen<W> {
             copied_link: false,
             pressed: None,
             opening: Vec::new(),
+            images: Images::default(),
         })
     }
 
@@ -356,6 +366,31 @@ impl<W: Write> Screen<W> {
                 if p.row == t {
                     p.row += k;
                 }
+            }
+        }
+    }
+
+    /// Applies a change to the pictures held. Nothing is written: the next draw sends and deletes. A
+    /// picture's block is pushed after it.
+    pub(crate) fn image(&mut self, op: ImageOp) {
+        if self.images.apply(op) {
+            self.conv.relayout();
+        }
+    }
+
+    /// Writes what the terminal's pictures are behind by ([`Images::send`]), into the frame's batch.
+    fn send_images(&mut self) -> io::Result<()> {
+        self.images.send(&mut self.term.backend_mut().inner)?;
+        self.note_images();
+        Ok(())
+    }
+
+    /// Tells `restore_terminal` which pictures the terminal has (a live screen only).
+    fn note_images(&self) {
+        if self.live {
+            let ids = self.images.sent().into_iter().chain(std::iter::repeat(0));
+            for (slot, id) in IMAGES_SENT.iter().zip(ids) {
+                slot.store(id, Ordering::Relaxed);
             }
         }
     }
@@ -578,12 +613,14 @@ impl<W: Write> Screen<W> {
         self.write_out(true, false)
     }
 
-    /// Enters the alternate screen, cleared — the next draw writes every cell.
+    /// Enters the alternate screen, cleared — the next draw writes every cell, and sends every
+    /// picture again.
     fn enter(&mut self) -> io::Result<()> {
         queue!(self.out(), EnterAlternateScreen, Clear(CtClear::All))?;
         if self.mouse {
             self.out().write_all(MOUSE_ON)?;
         }
+        self.images.unsend();
         self.place = Place::Alt;
         self.hold_alt(true);
         self.clear()
@@ -598,10 +635,11 @@ impl<W: Write> Screen<W> {
         }
     }
 
-    /// The bytes that leave the alternate screen: mouse reporting off first (when it was on), then
-    /// [`LEAVE`].
-    fn leave_seq(&self) -> Vec<u8> {
-        let mut seq = Vec::new();
+    /// The bytes that leave the alternate screen: its pictures deleted, mouse reporting off (when it
+    /// was on), then [`LEAVE`].
+    fn leave_seq(&mut self) -> Vec<u8> {
+        let mut seq = self.images.take_down().into_bytes();
+        self.note_images();
         if self.mouse {
             seq.extend_from_slice(MOUSE_OFF);
         }
@@ -819,6 +857,7 @@ impl<W: Write> Screen<W> {
         } else {
             self.term.autoresize()?;
         }
+        self.send_images()?;
         let frame_h = u16::try_from(view.rows.len())
             .unwrap_or(u16::MAX)
             .min(height);
@@ -1261,14 +1300,19 @@ fn select_cell(cell: &mut Cell, color: bool) {
 }
 
 mod conversation;
+pub(crate) mod images;
 pub(crate) mod search;
 
 use crate::ui::block::Block;
 use conversation::Conversation;
+use images::{IMAGE_CAP, ImageOp, Images};
 use search::{Search, SearchOp};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod images_tests;
 
 #[cfg(test)]
 mod tail_tests;

@@ -203,10 +203,13 @@ async fn progressive_frames_raise_the_widget_and_morph_into_the_picture() {
             UiEvent::CallBody(want_body.clone()),
             UiEvent::CallBody(want_body), // each frame replaces the last, wholesale
             UiEvent::Done,                // the widget is dropped, its separator reclaimed…
-            UiEvent::Print(vec![format!("  {RB_ROW}")]), // …so the picture pays none
-            UiEvent::Print(vec![format!(
-                "  \x1b[2m🖼 saved: \x1b]8;;file://{saved}\x1b\\{saved}\x1b]8;;\x1b\\\x1b[0m"
-            )]),
+            // …so the picture, one block with its caption, pays none.
+            UiEvent::Print(vec![
+                format!("  {RB_ROW}"),
+                format!(
+                    "  \x1b[2m🖼 saved: \x1b]8;;file://{saved}\x1b\\{saved}\x1b]8;;\x1b\\\x1b[0m"
+                ),
+            ]),
         ],
     );
 }

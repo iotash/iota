@@ -35,7 +35,7 @@
 use std::collections::VecDeque;
 
 use crate::text::ansi::{ansi_width, strip_ansi, wrap_ansi};
-use crate::text::line::{CopyMap, Line};
+use crate::text::line::{CopyMap, Line, texts};
 use crate::ui::block::{Block, Live, LiveId};
 use crate::ui::render::selection::{self, Lists, Selection};
 use crate::ui::render::theme::{FAINT, RESET};
@@ -432,8 +432,8 @@ impl Conversation {
         }
     }
 
-    /// The display lines (at `width`) of the rows committed after the first `from`, oldest
-    /// first, and the count to ask from next time (a dump writes each row once). Rows the cap
+    /// The display lines (at `width`; [`Block::written`]'s where a block has its own for this) of
+    /// the rows committed after the first `from`, oldest first, and the count to ask from next time (a dump writes each row once). Rows the cap
     /// dropped before they were asked for are stood in for by the [`TRIMMED`] row. Unless `whole`
     /// (the exit: nothing more will come), the lines stop above a live block still open — it is
     /// written once it has closed.
@@ -461,9 +461,20 @@ impl Conversation {
             .min(self.committed());
         let mut out = Vec::new();
         for row in self.rows.iter_mut().take(end).skip(start) {
-            out.extend(row.lines(width).iter().cloned());
+            match row.block.written(width) {
+                Some(lines) => out.extend(texts(lines)),
+                None => out.extend(row.lines(width).iter().cloned()),
+            }
         }
         (out, upto)
+    }
+
+    /// Has every block laid out again when it is next needed (its search text kept): a picture was
+    /// let go, and its block's rows with it.
+    pub(crate) fn relayout(&mut self) {
+        for cache in self.rows.iter_mut().filter_map(|e| e.cache.as_mut()) {
+            cache.width = usize::MAX;
+        }
     }
 
     /// The number of the oldest row still held (rows are numbered as they are committed; the

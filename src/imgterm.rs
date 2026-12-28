@@ -1,4 +1,4 @@
-//! Half-block image rendering for the terminal (internal/imgterm/imgterm.go): a decoded picture
+//! Image rendering for the terminal. First, half blocks (internal/imgterm/imgterm.go): a decoded picture
 //! is scaled to fit `max_cols × max_rows` cells (two pixels per cell, upper half `▀` in the
 //! foreground colour, lower half in the background colour) with Go's integer geometry verbatim
 //! (spec `images.md` §3.1, CONTRACTS §3.1).
@@ -6,16 +6,45 @@
 //! Every returned line carries its own SGR state and ends reset — the shape the chat transcript,
 //! the resume echo and the edit picker all demand of committed rows.
 //!
+//! Second, for a terminal that draws pictures itself (`app::graphics`): the cells a picture is placed on
+//! ([`placement`], the same box as the half blocks'), the text that shows it there ([`placeholder_rows`],
+//! the Kitty graphics protocol's Unicode placeholders) and the PNG the terminal is sent ([`png`]).
+//!
 //! This is the ONLY module allowed to name the `image` crate (ci.sh grep; ARCHITECTURE §1.2):
 //! every other module sees a [`Frame`].
 
 use std::fmt;
 use std::fmt::Write as _;
 
+use image::ImageEncoder as _;
 use image::imageops::FilterType;
 
 /// The upper half block every cell is drawn with (imgterm.go:22).
 pub const UPPER_HALF: &str = "▀";
+
+/// The character a terminal with Kitty placeholders draws a piece of an image on.
+const PLACEHOLDER: char = '\u{10EEEE}';
+
+/// What says which row, and which column, of the image a placeholder shows: combining characters, `n` being
+/// the `n`th (the head of kitty's `rowcolumn-diacritics.txt`, as many as a picture is ever wide).
+const DIACRITICS: [char; 72] = [
+    '\u{305}', '\u{30D}', '\u{30E}', '\u{310}', '\u{312}', '\u{33D}', '\u{33E}', '\u{33F}',
+    '\u{346}', '\u{34A}', '\u{34B}', '\u{34C}', '\u{350}', '\u{351}', '\u{352}', '\u{357}',
+    '\u{35B}', '\u{363}', '\u{364}', '\u{365}', '\u{366}', '\u{367}', '\u{368}', '\u{369}',
+    '\u{36A}', '\u{36B}', '\u{36C}', '\u{36D}', '\u{36E}', '\u{36F}', '\u{483}', '\u{484}',
+    '\u{485}', '\u{486}', '\u{487}', '\u{592}', '\u{593}', '\u{594}', '\u{595}', '\u{597}',
+    '\u{598}', '\u{599}', '\u{59C}', '\u{59D}', '\u{59E}', '\u{59F}', '\u{5A0}', '\u{5A1}',
+    '\u{5A8}', '\u{5A9}', '\u{5AB}', '\u{5AC}', '\u{5AF}', '\u{5C4}', '\u{610}', '\u{611}',
+    '\u{612}', '\u{613}', '\u{614}', '\u{615}', '\u{616}', '\u{617}', '\u{657}', '\u{658}',
+    '\u{659}', '\u{65A}', '\u{65B}', '\u{65D}', '\u{65E}', '\u{6D6}', '\u{6D7}', '\u{6D8}',
+];
+
+/// The most rows, and columns, a picture can be placed on.
+pub const MAX_PLACED: usize = DIACRITICS.len();
+
+/// The longest side, in pixels, of a picture a terminal is sent: twice what the largest box holds on a
+/// high-density screen, and 8 MB in the terminal's memory at most.
+const MAX_SENT_PX: u32 = 1440;
 
 /// A decode failure: `decode image: {reason}` (imgterm.go:34).
 #[derive(Debug)]
@@ -110,6 +139,74 @@ pub fn render_frame(img: &Frame, max_cols: usize, max_rows: usize) -> Vec<String
     lines
 }
 
+/// The (columns, rows) `img` is placed on inside `max_cols × max_rows` cells — those [`render_frame`] draws
+/// it on. `None` for a picture the half blocks show whole, pixel for pixel, or an empty one: sending it
+/// gains nothing.
+#[must_use]
+pub fn placement(img: &Frame, max_cols: usize, max_rows: usize) -> Option<(usize, usize)> {
+    let (src_w, src_h) = img.dimensions();
+    if src_w == 0 || src_h == 0 {
+        return None;
+    }
+    let (w, h) = fit(src_w, src_h, max_cols.max(1), max_rows.max(1));
+    ((w, h) != (src_w, src_h)).then_some((w as usize, h.div_ceil(2) as usize))
+}
+
+/// The rows of text that show image `id` (24 bits: it is the foreground color) on `cols × rows` cells, each
+/// at most [`MAX_PLACED`]. Every cell names its row and its column: the screen rewrites single cells, so
+/// none may lean on its left neighbour for them.
+#[must_use]
+pub fn placeholder_rows(id: u32, cols: usize, rows: usize) -> Vec<String> {
+    let [_, r, g, b] = id.to_be_bytes();
+    DIACRITICS
+        .iter()
+        .take(rows)
+        .map(|row| {
+            let mut line = format!("\x1b[38;2;{r};{g};{b}m");
+            for col in DIACRITICS.iter().take(cols) {
+                line.extend([PLACEHOLDER, *row, *col]);
+            }
+            line.push_str("\x1b[39m");
+            line
+        })
+        .collect()
+}
+
+/// The PNG of `img`, decoded from `data`, for a terminal: `data` itself when it is one no longer than
+/// 1440 pixels on either side, else `img` encoded, scaled down to that.
+///
+/// # Errors
+/// [`ImgtermError`] when the encoder fails.
+pub fn png(data: &[u8], img: &Frame) -> Result<Vec<u8>, ImgtermError> {
+    let (w, h) = img.dimensions();
+    let long = w.max(h);
+    if long <= MAX_SENT_PX && image::guess_format(data).is_ok_and(|f| f == image::ImageFormat::Png)
+    {
+        return Ok(data.to_vec());
+    }
+    let scaled;
+    let pixels = if long > MAX_SENT_PX {
+        let side = |s: u32| {
+            let px = u64::from(s) * u64::from(MAX_SENT_PX) / u64::from(long);
+            u32::try_from(px).unwrap_or(MAX_SENT_PX).max(1)
+        };
+        scaled = image::imageops::resize(&img.0, side(w), side(h), FilterType::Triangle);
+        &scaled
+    } else {
+        &img.0
+    };
+    let mut out = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut out)
+        .write_image(
+            pixels,
+            pixels.width(),
+            pixels.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .map_err(|e| ImgtermError(e.to_string()))?;
+    Ok(out)
+}
+
 /// Go's integer geometry (imgterm.go:41-62) verbatim: the pixel box a source of `src_w × src_h`
 /// occupies inside `max_cols` columns and `max_rows` cell rows (one cell = two pixel rows).
 fn fit(src_w: u32, src_h: u32, max_cols: usize, max_rows: usize) -> (u32, u32) {
@@ -154,7 +251,10 @@ mod tests {
     //! `internal/imgterm/imgterm_test.go`: the half-block cell shape, the two size caps and the
     //! odd-row fallback. Fixtures are encoded in-process (the Go test's `encode` helper).
 
-    use super::{UPPER_HALF, render};
+    use super::{
+        MAX_PLACED, MAX_SENT_PX, UPPER_HALF, decode, placeholder_rows, placement, png, render,
+    };
+    use crate::text::ansi::ansi_width;
 
     /// Go `encode` (`imgterm_test.go:13`): a PNG built from explicit pixels.
     fn encode(w: u32, h: u32, px: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
@@ -250,6 +350,64 @@ mod tests {
         assert_eq!(
             lines[0], "\x1b[38;2;0;0;0m\x1b[48;2;0;0;0m▀\x1b[0m",
             "a fully transparent picture blends to black"
+        );
+    }
+
+    /// A placed picture takes exactly the cells its half blocks take, so one can stand in for the other;
+    /// a picture the half blocks show pixel for pixel is not placed.
+    #[test]
+    fn a_placement_is_the_half_blocks_box() {
+        for (w, h) in [(200, 100), (100, 400), (1024, 1024), (73, 1), (30, 29)] {
+            let data = encode(w, h, |_, _| [7, 7, 7, 255]);
+            let half = render(&data, 72, 14).expect("decode");
+            let (cols, rows) =
+                placement(&decode(&data).expect("decode"), 72, 14).expect("it is scaled down");
+            assert_eq!(rows, half.len(), "{w}×{h}");
+            assert_eq!(cols, ansi_width(&half[0]), "{w}×{h}");
+        }
+        for (w, h) in [(2, 2), (72, 28)] {
+            let small = decode(&encode(w, h, |_, _| [7, 7, 7, 255])).expect("decode");
+            assert_eq!(placement(&small, 72, 14), None, "{w}×{h} is 1:1 already");
+        }
+    }
+
+    /// Every cell carries the id's color, the placeholder and both of its diacritics, one column wide.
+    #[test]
+    fn placeholder_rows_name_the_row_and_the_column_on_every_cell() {
+        assert_eq!(
+            placeholder_rows(0x01_02_03, 2, 2),
+            [
+                "\x1b[38;2;1;2;3m\u{10EEEE}\u{305}\u{305}\u{10EEEE}\u{305}\u{30D}\x1b[39m",
+                "\x1b[38;2;1;2;3m\u{10EEEE}\u{30D}\u{305}\u{10EEEE}\u{30D}\u{30D}\x1b[39m",
+            ]
+        );
+        let full = placeholder_rows(9, MAX_PLACED, MAX_PLACED);
+        assert_eq!(full.len(), MAX_PLACED);
+        for row in full {
+            assert_eq!(ansi_width(&row), MAX_PLACED, "one column per cell");
+        }
+    }
+
+    /// A PNG goes as it is; another format is encoded; one too large is scaled down, its aspect kept.
+    #[test]
+    fn png_passes_a_png_and_encodes_the_rest() {
+        let small = encode(100, 50, |x, _| [u8::try_from(x).unwrap(), 0, 0, 255]);
+        let frame = decode(&small).expect("decode");
+        assert_eq!(png(&small, &frame).expect("png"), small);
+
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+            .write_image(&[200; 40 * 30 * 3], 40, 30, image::ExtendedColorType::Rgb8)
+            .expect("jpeg encode");
+        let sent = png(&jpeg, &decode(&jpeg).expect("decode")).expect("png");
+        assert!(sent.starts_with(b"\x89PNG"));
+        assert_eq!(decode(&sent).expect("decode").dimensions(), (40, 30));
+
+        let large = encode(MAX_SENT_PX * 2, 100, |_, _| [1, 2, 3, 255]);
+        let sent = png(&large, &decode(&large).expect("decode")).expect("png");
+        assert_eq!(
+            decode(&sent).expect("decode").dimensions(),
+            (MAX_SENT_PX, 50)
         );
     }
 }

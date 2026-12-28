@@ -32,14 +32,16 @@ use std::time::Duration;
 use crate::BoxFuture;
 use crate::ui::block::{Block, UserBlock};
 use crate::ui::facade::{
-    BusyGuard, Delivered, Dialogs, Input, ProgressState, ScopeGuard, StatusData, Suggestion,
-    TabbedResult, TabbedSpec, TurnBusy, Ui, UiError, UiStreamSink, sanitize_window_title,
+    BusyGuard, Delivered, Dialogs, Input, Picture, ProgressState, ScopeGuard, StatusData,
+    Suggestion, TabbedResult, TabbedSpec, TurnBusy, Ui, UiError, UiStreamSink,
+    sanitize_window_title,
 };
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use super::event_loop::{CrosstermEvents, EventSource, LoopShared, run_loop};
 use super::msgs::{MailboxPublish, UiMsg};
+use super::screen::images::{ImageOp, delete_seq};
 use super::term::Term;
 use crate::ui::render::region::{Emit, Region};
 use crate::ui::render::sink::StreamSink;
@@ -69,7 +71,7 @@ impl Drop for TermGuard {
 /// headless run's stdout never sees the sequences and a second call (the guard after [`Ui::close`]
 /// gave up on the loop, or a forced exit) writes nothing. Best-effort: restore errors are
 /// unreportable on an exit path. The alternate screen a run still holds (a panic, a second
-/// SIGTERM, a loop that died before its exit) is left first — once, like the rest; the
+/// SIGTERM, a loop that died before its exit) is left first, the pictures sent to it deleted — once, like the rest; the
 /// conversation is not written out on these paths.
 pub(crate) fn restore_terminal() {
     // A program the terminal is lent to would go on holding it: it is told to end.
@@ -85,6 +87,12 @@ pub(crate) fn restore_terminal() {
     let mouse = super::screen::MOUSE_ACTIVE.swap(false, Ordering::Relaxed);
     if super::screen::ALT_ACTIVE.swap(false, Ordering::Relaxed) {
         let mut out = io::stdout();
+        for id in &super::screen::IMAGES_SENT {
+            let id = id.swap(0, Ordering::Relaxed);
+            if id != 0 {
+                let _ = out.write_all(delete_seq(id).as_bytes());
+            }
+        }
         if mouse {
             let _ = out.write_all(super::screen::MOUSE_OFF);
         }
@@ -556,6 +564,14 @@ impl Ui for TuiHandle {
     fn call_body(&self, rows: Vec<String>) {
         // Like `call_detail`: straight into the region, no mailbox hop (handle.rs precedent).
         lock(&self.region).set_call_body(rows);
+    }
+
+    fn image(&self, picture: Picture) {
+        let _ = self.tx.send(UiMsg::Image(ImageOp::Add(picture)));
+    }
+
+    fn drop_images(&self) {
+        let _ = self.tx.send(UiMsg::Image(ImageOp::Clear));
     }
 
     fn set_progress(&self, s: ProgressState) {

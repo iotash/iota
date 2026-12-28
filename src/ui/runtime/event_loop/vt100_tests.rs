@@ -3577,3 +3577,38 @@ fn a_link_is_opened_by_a_click_and_copied_by_a_right_click() {
     assert_eq!(opened().len(), 1, "a right-click opens nothing");
     h.quit_and_join(Duration::from_secs(5));
 }
+
+/// A picture registered before its block is printed reaches the terminal in the frame that shows it, and
+/// `/new` takes it back, through the running loop.
+#[test]
+fn a_registered_picture_is_sent_with_its_block_and_dropped_on_request() {
+    use crate::ui::runtime::screen::images::{ImageOp, delete_seq};
+    let h = start_loop();
+    let (block, picture) = crate::ui::picture::draw(
+        crate::ui::testutil::WIDE_PNG,
+        72,
+        14,
+        "caption".to_owned(),
+        crate::app::graphics::Graphics::Kitty,
+    )
+    .unwrap();
+    let picture = picture.unwrap();
+    let id = picture.id;
+    h.tx.send(UiMsg::Image(ImageOp::Add(picture))).unwrap();
+    h.tx.send(UiMsg::Scrollback(vec![Block::laid(block)]))
+        .unwrap();
+    let written = |what: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !String::from_utf8_lossy(&h.buf.bytes()).contains(what) {
+            assert!(Instant::now() < deadline, "never written: {what:?}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    written(&format!("\x1b_Ga=T,U=1,q=2,f=100,i={id},c=72,r=9,m=1;"));
+    written("caption");
+    assert!(h.contents().contains('\u{10EEEE}'));
+    h.tx.send(UiMsg::Image(ImageOp::Clear)).unwrap();
+    written(&delete_seq(id));
+    h.tx.send(UiMsg::Quit).unwrap();
+    h.join.join().unwrap().unwrap();
+}

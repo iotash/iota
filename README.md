@@ -113,6 +113,14 @@ link_urls: always   # the default is auto
 with `terminal-features ',*:hyperlinks'`, say), `FORCE_HYPERLINK=0` that it does
 not.
 
+### Pictures (`IOTA_IMAGES`)
+
+In Ghostty and kitty the terminal draws a generated image in its own pixels.
+Elsewhere, in tmux and screen, and with `NO_COLOR`, it is drawn with colored
+block characters. `IOTA_IMAGES=off` uses the blocks everywhere;
+`IOTA_IMAGES=kitty` says that the terminal supports the Kitty graphics protocol
+with Unicode placeholders.
+
 ### A repository's own `.iota.yaml`
 
 iota reads `~/.iota.yaml`, then the `.iota.yaml` (or `.iota.yml`) of the

@@ -15,12 +15,11 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::headless::images::IMAGE_INDENT_COLS;
 use crate::repl::render::group;
 use crate::repl::render::group::ActivityGroup;
 use crate::repl::render::styles::{dim, red, truncate_runes};
 use crate::sync::lock;
-use crate::ui::facade::{Block, Layout, LiveId};
+use crate::ui::facade::{Block, ImageBlock, Layout, LiveId, Picture};
 
 /// The image-generation widget's label (transcript.go:373,381).
 pub(crate) const IMAGE_WIDGET_LABEL: &str = "image";
@@ -346,17 +345,16 @@ impl Transcript {
         group::raise_pending(&mut inner);
     }
 
-    /// Commits a rendered image block (transcript.go:335-361): the half-block rows, then the dim
-    /// caption (`"🖼 saved: <path>"`), all inside ONE block under a uniform two-space indent so
-    /// the picture does not sit flush against the edge. The indent is safe to prepend: every row
-    /// is SGR-self-contained, so the leading spaces render in the terminal's own colours.
+    /// Commits an image block (transcript.go:335-361): the picture's rows, then the dim caption
+    /// (`"🖼 saved: <path>"`), all inside ONE block under a uniform two-space indent so the picture
+    /// does not sit flush against the edge — and before it `picture`, when the terminal draws it.
     ///
     /// Three openings, in Go's order:
     /// - accumulated activity settles first, and the image opens its own block;
     /// - a raised generation widget IS this image's widget — the block morphs it in place, paying
     ///   no second separator (the region replaces the preview rows bottom-up);
     /// - otherwise a plain new block.
-    pub fn image(&self, rows: &[String], caption: &str) {
+    pub fn image(&self, block: ImageBlock, picture: Option<Picture>) {
         let mut inner = self.lock();
         if inner.grp.has_events() {
             // Accumulated activity settles first; the image opens its own block.
@@ -372,11 +370,10 @@ impl Transcript {
         } else {
             inner.begin(BlockKind::Image);
         }
-        let indent = " ".repeat(IMAGE_INDENT_COLS);
-        let indented: Vec<String> = rows.iter().map(|r| format!("{indent}{r}")).collect();
-        let refs: Vec<&str> = indented.iter().map(String::as_str).collect();
-        inner.push_lines(&refs);
-        inner.push_lines(&[&format!("{indent}{}", dim(caption))]);
+        if let Some(picture) = picture {
+            inner.u.image(picture);
+        }
+        inner.push(vec![Block::laid(block)]);
     }
 
     /// Ensures the image-generation widget ahead of progressive frames (transcript.go:368-383).

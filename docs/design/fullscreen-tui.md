@@ -31,7 +31,7 @@ Status: **已实现并随 0.10.0 发布（2026-11-16；补全列表的浮层、�
 宽度变化时，对话从**源**重新布局，不再把别的宽度的行盲折。owner 的原话："拖放窗口时，输出区域元素的重绘：启动的 banner、表格、列表的左部换行对齐缩进、代码块、引用块"。
 
 - **三种块**。`Block::Row(String)`：一条逻辑行，原样提交——段落行、标题、通知、活动行、分隔空行。它不依赖宽度：比视口宽就由屏幕折行（`wrap_ansi`），不宽就整行显示，所以变宽时段落会重新展开。`Block::Laid(Arc<dyn Layout>)`：带着源，`Layout::lines(width)` 在画的宽度下布局，每行带着复制要读的东西（`text::line::Line`：接法、装饰列、表格的格子，见"应用内选择"）。`Block::Live`（S7b）：一个还在写的布局块，带一个 `LiveId`，见下节"实时块"。
-- **块的种类就是源的类型**（`Layout` 的实现），下游没有任何代码按种类分支，所以不另带标签：助手 markdown 的五种缓冲块是 `markdown::Fragment`（代码、表格、列表、引用、行间公式）；用户块（`block.rs` 的 `UserBlock`，live 块和回放共用）；banner（`repl/render/banner.rs` 的 `Banner`）；文件改动的 diff 列表（`repl/render/group.rs` 的 `DiffListing`）；结构化错误（`transcript.rs` 的 `ErrorRows`）。图片仍是行：半块像素画按提交时的宽度缩放，不重排。
+- **块的种类就是源的类型**（`Layout` 的实现），下游没有任何代码按种类分支，所以不另带标签：助手 markdown 的五种缓冲块是 `markdown::Fragment`（代码、表格、列表、引用、行间公式）；用户块（`block.rs` 的 `UserBlock`，live 块和回放共用）；banner（`repl/render/banner.rs` 的 `Banner`）；文件改动的 diff 列表（`repl/render/group.rs` 的 `DiffListing`）；结构化错误（`transcript.rs` 的 `ErrorRows`）。图片块（`ui/picture.rs` 的 `ImageBlock`，live 和回放共用）：图的大小在提交时按宽度定下，不重排；宽度只决定画占位符还是半块，见“图片”。
 - **提交接口**：`Ui::print(Vec<Block>)`（原 `print_lines(Vec<String>)`）。markdown 的 `Writer` 自己不再按宽度布局任何东西：缓冲块关闭时以 `Fragment` 交给 sink（`Sink::write_block`）；文本 sink 按自己的宽度渲染写出。生产环境里唯一的文本 sink 是引用块的子文档（`blocks/quote.rs` 的 `BufSink`），另外就是测试用的 `new_writer_to`。终端的 sink（`repl/render/uisink.rs`）和回放的 sink（`replay.rs`）保留源。
 - **缓存与惰性**：缓冲在第一次需要某个宽度时调用 `Layout`，结果连同宽度缓存在块上；宽度一变，下一次画只重新布局它碰到的块（视口里的、滚动经过的），其余的等视图到达它们时再说。一次提交一大批块时（几万个），第一次画也只布局视口里那几块：`take_fresh` 从尾部数新行，数到视口高度就停。从来没被画到的块，由第一次需要它的搜索布局一次，之后就有了搜索文本。
 - **搜索**：命中记为（块号, 块内第 k 次出现）。搜的文本与宽度无关：行块用它的原文（折行不会切断匹配）；布局块用它**第一次**布局时、在那个宽度下的纯文本行，以 `\n` 连起来，存下后不再变。所以 resize 既不重扫，也不为搜索布局任何块。跳转只布局落点那一块和它周围一屏，在新宽度下数出第 k 次出现在哪一行。搜索开着时 resize，视图会回到当前命中。代价有两个：布局块多存一份纯文本；表格在新宽度下如果把一个词折断，第 k 次出现可能数不到，这时跳到块的第一行。
@@ -288,6 +288,19 @@ URL 只在下面**全部**成立时才藏起来（`markdown/inline.rs` 的 `show
 ### 链接的地址怎么读
 
 `find_link`（`markdown/inline.rs`）是唯一读链接的地方，正文和表头都用它；OSC 8 的目标、显示的 URL、单击打开和右键复制的是同一个值。按 CommonMark §6.3：成对的括号是地址的一部分（`…/Rust_(language)`），括号不成对就不是链接（原样显示）；地址后面的标题（`"…"`、`'…'`、`(…)`）不算地址。
+
+## 图片（`ui/picture.rs`、`screen/images.rs`，kitty-images，X-126）
+
+终端自己会画图时（Kitty graphics protocol 加 Unicode placeholder：Ghostty、kitty ≥ 0.28），对话里的图片是真正的像素；其他情况是半块字符，和以前一样。
+
+- **占位符就是文字**：每格一个 `U+10EEEE` 加行、列两个组合字符，前景色是 24 位的图片 id。它是一个 grapheme、一列宽，所以布局、滚动、ratatui 的 diff 都不用知道它是图。每一格都写全行和列——diff 会单独重写一格，不能靠左边的格子推断。
+- **只有数据走另一条路**：`Ui::image` 先把 `Picture`（id、PNG、列数、行数）交给屏幕，再打印它的块。下一帧的 `Screen::paint` 把它写进这一帧的批里：`ESC_Ga=T,U=1,q=2,f=100,i=…,c=…,r=…`，base64 每 4096 字节一段。`q=2`：终端不回话，回话会变成按键。
+- **发一次，进一次备用屏再发一次**：终端给每个屏幕各存一份图，进备用屏时可能清空。所以每条离开备用屏的路（Ctrl+O、挂起、借出终端、退出、`restore_terminal`）先删，`enter` 之后的第一帧重发。滚动和 resize 什么都不发：`ESC[2J` 不动虚拟 placement（kitty 的 `clear_filter_func`、Ghostty 的 `deleteVisiblePlacements` 都跳过它，2026-12-28 读源码）。
+- **最多 8 张**（`IMAGE_CAP`）：第 9 张进来，最旧的一张从终端删掉，它的块重新布局成半块。两种画法占的格子完全相同，所以什么都不会移动。`/new` 全部放掉，旧对话留在屏幕上，图变成半块。
+- **仍是半块的**：不支持的终端、tmux / screen、`NO_COLOR`、窗格比图窄、半块已经是 1:1 的小图（≤ 72×28 px）、生成中的部分帧、`/edit` 的预览，以及 Ctrl+O 和退出写到主屏的内容（`Layout::written`：主屏从来没收到过图）。
+- **复制只有说明文字**：图的行标为 `omit`，不复制也不高亮，半块时也一样。
+
+**探测**（`app/graphics.rs`，在 `main` 里判定一次），按顺序：没有颜色 → 否（id 在前景色里，强制也没用）；`IOTA_IMAGES=kitty` / `off`；tmux、screen → 否；`TERM` 是 `xterm-kitty` / `xterm-ghostty`，或 `TERM_PROGRAM` 是 `ghostty` / `kitty`；没有 `TERM_PROGRAM` 时看 `KITTY_WINDOW_ID`；其他 → 否。会 Kitty 协议但没有占位符的终端（WezTerm、Konsole、Warp、iTerm2）不在名单里：认错成“支持”就是一片空格子，而且没有任何回话能发现。
 
 ## 应用内选择（`render/selection.rs`）
 

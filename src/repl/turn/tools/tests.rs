@@ -2132,6 +2132,14 @@ impl Ui for OrderUi {
         self.inner.call_body(rows);
     }
 
+    fn image(&self, picture: crate::ui::facade::Picture) {
+        self.inner.image(picture);
+    }
+
+    fn drop_images(&self) {
+        self.inner.drop_images();
+    }
+
     fn set_progress(&self, s: ProgressState) {
         self.inner.set_progress(s);
     }

@@ -118,6 +118,8 @@ pub(crate) async fn cmd_new(repl: &mut Repl, arg: &str) {
     repl.conv.compact_declined = 0;
     repl.conv.dispatch.reset_loads();
 
+    // The old conversation stays on the screen; its pictures leave the terminal's memory.
+    repl.handles.ui.drop_images();
     let id = lock(&repl.session.writer)
         .as_ref()
         .map(|w| w.id().to_owned());

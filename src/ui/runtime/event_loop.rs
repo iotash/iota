@@ -36,6 +36,7 @@ use super::clipboard::Copied;
 use super::msgs::UiMsg;
 use super::osc;
 use super::requery::Requery;
+use super::screen::images::ImageOp;
 use super::screen::{Prompt, SelectOp, ViewOp};
 use super::term::Term;
 use crate::ui::input::composer::Composer;
@@ -298,6 +299,8 @@ pub(crate) struct Model {
     /// In-band reports not yet written (`UiMsg::InBand`: OSC 7501, OSC 7577), oldest first; the dirty
     /// branch writes them all, unconditionally — unlike a ping, a report is not gated on focus.
     pub(crate) in_band: Vec<String>,
+    /// Changes to the pictures the terminal draws itself, not yet handed to the screen, in order.
+    pub(crate) images: Vec<ImageOp>,
     /// What is written again, in band, each time the terminal is taken back after `fg`
     /// (`UiMsg::RewriteOnResume`).
     pub(crate) rewrites: Vec<crate::ui::facade::Rewrite>,
@@ -451,6 +454,7 @@ impl Model {
             progress: ProgressState::None,
             notify: Vec::new(),
             in_band: Vec::new(),
+            images: Vec::new(),
             rewrites: Vec::new(),
             focused: true,
             view_ops: Vec::new(),
@@ -731,6 +735,10 @@ impl Model {
             }
             UiMsg::Notify(text) => {
                 self.notify.push(text);
+                self.dirty = true;
+            }
+            UiMsg::Image(op) => {
+                self.images.push(op);
                 self.dirty = true;
             }
             UiMsg::InBand(seq) => {
@@ -1508,8 +1516,12 @@ pub(crate) fn run_loop<W: Write, E: EventSource>(
         {
             m.copy_done(c, link);
         }
-        // The committed rows join the conversation the frame below shows.
+        // The committed rows join the conversation the frame below shows, the pictures among them
+        // held before their blocks are laid out.
         if !resizing {
+            for op in m.images.drain(..) {
+                term.image(op);
+            }
             for batch in inserts.drain(..) {
                 term.push(batch);
             }

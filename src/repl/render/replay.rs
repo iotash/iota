@@ -19,7 +19,7 @@ use crate::sync::lock;
 use crate::repl::render::group::{ask_record_lines, job_fail_rows, job_segments, jobs_alone};
 use crate::repl::render::styles::{dim, red};
 use crate::shell::jobs::JobEnd;
-use crate::ui::facade::{Block, UserBlock};
+use crate::ui::facade::{Block, Picture, UserBlock};
 
 /// How many rounds a resume replays (chat/replay.go:19 `resumeEchoRounds`). Every path takes the same cap:
 /// the interactive `/resume`, `-c`, `iota resume` and a bot. The full screen replayed everything for a
@@ -64,11 +64,6 @@ pub(crate) fn last_rounds(history: &[Message], n: usize) -> &[Message] {
     &history[start..]
 }
 
-/// Indent of a replayed image's rows and caption (`" " × IMAGE_INDENT_COLS`, chat/images.go:66).
-fn image_indent() -> String {
-    " ".repeat(IMAGE_INDENT_COLS)
-}
-
 /// Whether `path` names an existing REGULAR file (chat/replay.go:194-198 `fileExists`) — the
 /// guard behind every `file://` caption: a missing file gets the bare name, never a dead link.
 pub(crate) fn file_exists(path: &Path) -> bool {
@@ -95,8 +90,8 @@ fn linked_path(img_dir: Option<&Path>, filename: &str) -> Option<String> {
     ))
 }
 
-/// Renders one replayed attachment (chat/replay.go:163-192 `echoImage`): the half-block rows at
-/// the live turn's size caps and indent, then a dim caption.
+/// Renders one replayed attachment (chat/replay.go:163-192 `echoImage`): the live turn's image block,
+/// at its size caps, over a dim caption; the picture for the terminal, if there is one, joins `pictures`.
 ///
 /// The caption is the bare filename, upgraded to the live turn's clickable path (OSC 8) when the
 /// file still exists under `img_dir`. A non-image attachment, empty data or a decode failure
@@ -106,20 +101,26 @@ pub(crate) fn echo_image(
     att: &Attachment,
     term_width: usize,
     img_dir: Option<&Path>,
-) -> Vec<String> {
-    let indent = image_indent();
+    pictures: &mut Vec<Picture>,
+) -> Block {
     let caption = linked_path(img_dir, &att.filename).unwrap_or_else(|| att.filename.clone());
-    let caption_line = dim(&format!("{indent}🖼 {caption}"));
+    let caption = format!("🖼 {caption}");
+    let alone = || Block::from(dim(&format!("{}{caption}", " ".repeat(IMAGE_INDENT_COLS))));
     if !att.is_image() || att.data.is_empty() {
-        return vec![caption_line];
+        return alone();
     }
     let max_cols = IMAGE_MAX_COLS.min(term_width.saturating_sub(2 + IMAGE_INDENT_COLS));
-    let Ok(rows) = crate::imgterm::render(&att.data, max_cols, IMAGE_MAX_ROWS) else {
-        return vec![caption_line];
+    let Ok((block, picture)) = crate::ui::picture::draw(
+        &att.data,
+        max_cols,
+        IMAGE_MAX_ROWS,
+        dim(&caption),
+        crate::app::graphics::current(),
+    ) else {
+        return alone();
     };
-    let mut out: Vec<String> = rows.iter().map(|r| format!("{indent}{r}")).collect();
-    out.push(caption_line);
-    out
+    pictures.extend(picture);
+    Block::laid(block)
 }
 
 /// The echo being built: rows written as text (each line `\n`-terminated), and the laid-out
@@ -204,16 +205,25 @@ fn flush_activity(w: &mut Echo, act: &mut Activity) {
     w.write("\n");
 }
 
+/// What [`echo_rounds`] made: the pictures, which the screen is to hold ([`Ui::image`]) before the
+/// blocks, which show them, are printed.
+///
+/// [`Ui::image`]: crate::ui::facade::Ui::image
+pub(crate) struct Replay {
+    pub(crate) blocks: Vec<Block>,
+    pub(crate) pictures: Vec<Picture>,
+}
+
 /// Replays `msgs` (as returned by [`resume_echo`]) as conversation blocks (chat/replay.go:56-160
 /// `echoRounds`): the user blocks and the replies' closed markdown blocks laid out at the width of
-/// every draw, the images (sized at `width` columns) and the activity lines as rows.
+/// every draw, the images sized at `width` columns, the activity lines as rows.
 ///
 /// `interactive` reports whether a tool's results are the USER's answers (the ask set):
 /// those replay as `"?"` record blocks through the live renderer, everything else folds
 /// into the round's `"◇ ran N tool(s)"` line.
 ///
 /// `img_dir` is the session's images directory (`None` while ephemeral): an image whose file
-/// still exists there re-renders as half-blocks under the live turn's clickable-path caption
+/// still exists there re-renders under the live turn's clickable-path caption
 /// ([`echo_image`]), and a user attachment still on disk gets the same clickable marker.
 ///
 /// `claimed` is the element name the host wraps its own messages in
@@ -225,8 +235,9 @@ pub(crate) fn echo_rounds(
     width: usize,
     img_dir: Option<&Path>,
     claimed: Option<&str>,
-) -> Vec<Block> {
+) -> Replay {
     let mut w = Echo::default();
+    let mut pictures = Vec::new();
     // Assistant attachment names in this window: a user attachment with the same name is
     // the /edit canvas copy of an image rendered elsewhere in the echo — repeating it as a
     // marker is pure noise. When the canvas's source round fell outside the window the
@@ -286,17 +297,14 @@ pub(crate) fn echo_rounds(
                 if !msg.content.is_empty() {
                     w.extend(render_markdown(msg.content.trim_end_matches('\n'), width));
                 }
-                // Generated images re-render as half-blocks, mirroring the live turn (same size
+                // Generated images re-render mirroring the live turn (same size
                 // caps and indent); a decode failure or a non-image attachment falls back to the
                 // caption line alone.
                 for (i, att) in msg.attachments.iter().enumerate() {
                     if !msg.content.is_empty() || i > 0 {
                         w.write("\n");
                     }
-                    for row in echo_image(att, width, img_dir) {
-                        w.write(&row);
-                        w.write("\n");
-                    }
+                    w.extend([echo_image(att, width, img_dir, &mut pictures)]);
                 }
                 if msg.interrupted() {
                     w.write(&dim("(interrupted)"));
@@ -322,7 +330,10 @@ pub(crate) fn echo_rounds(
         }
     }
     flush_activity(&mut w, &mut act);
-    w.finish()
+    Replay {
+        blocks: w.finish(),
+        pictures,
+    }
 }
 
 /// One-shot markdown render of a replayed reply, its rows always newline-terminated.
@@ -387,9 +398,10 @@ mod tests {
     use std::path::Path;
 
     use crate::provider::model::{AssistantBody, Attachment, Body, Message, ToolBody, ToolCall};
-    use crate::repl::render::replay::{echo_image, echo_rounds, last_rounds, resume_echo};
+    use crate::repl::render::replay::{last_rounds, resume_echo};
     use crate::text::ansi::strip_sgr;
     use crate::text::width::str_width;
+    use crate::ui::facade::Block;
     use pretty_assertions::assert_eq;
 
     fn user(s: &str) -> Message {
@@ -422,6 +434,22 @@ mod tests {
             }),
             ..Message::default()
         }
+    }
+
+    /// The replay's blocks.
+    fn echo_rounds(
+        msgs: &[Message],
+        interactive: impl Fn(&str) -> bool,
+        width: usize,
+        img_dir: Option<&Path>,
+        claimed: Option<&str>,
+    ) -> Vec<Block> {
+        super::echo_rounds(msgs, interactive, width, img_dir, claimed).blocks
+    }
+
+    /// One attachment's rows.
+    fn echo_image(att: &Attachment, width: usize, img_dir: Option<&Path>) -> Vec<String> {
+        super::echo_image(att, width, img_dir, &mut Vec::new()).render(width)
     }
 
     /// Nothing is interactive (Go's `nil` predicate).

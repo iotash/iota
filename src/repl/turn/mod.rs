@@ -576,7 +576,7 @@ pub(crate) async fn stream_round(
 }
 
 /// Saves a round's generated images, attaches the SAVED subset to the message they belong
-/// to, and renders each one as a half-block block (T-39 + T-16; chat/images.go:117-146).
+/// to, and renders each one as an image block (T-39 + T-16; chat/images.go:117-146).
 ///
 /// Reuses the headless `save_images_for_turn` so an interactive bundle and a `-m` one
 /// write the same files with the same names. `width` is the terminal width the picture is
@@ -624,8 +624,14 @@ pub(crate) fn collect_images(
                 crate::app::color::enabled()
             )
         );
-        match crate::imgterm::render(&att.data, max_cols, IMAGE_MAX_ROWS) {
-            Ok(rows) => tr.image(&rows, &caption),
+        match crate::ui::picture::draw(
+            &att.data,
+            max_cols,
+            IMAGE_MAX_ROWS,
+            crate::repl::render::styles::dim(&caption),
+            crate::app::graphics::current(),
+        ) {
+            Ok((block, picture)) => tr.image(block, picture),
             // A decode failure still saved the file: the caption line, with the reason appended,
             // IS the fallback rendering (images.go:143).
             Err(e) => {

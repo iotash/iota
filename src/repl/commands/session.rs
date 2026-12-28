@@ -294,14 +294,17 @@ pub(crate) async fn cmd_session(repl: &mut Repl) {
         let img_dir = repl
             .session
             .with_writer_path(crate::session::SessionWriter::images_path);
-        let lines = echo_rounds(
+        let replay = echo_rounds(
             msgs,
             |n| dispatch.presentation(n) == crate::tool::Presentation::Surface,
             usize::from(repl.handles.ui.width()),
             img_dir.as_deref(),
             repl.handles.pres.message_element(),
         );
-        repl.handles.tr.echo(&lines);
+        for picture in replay.pictures {
+            repl.handles.ui.image(picture);
+        }
+        repl.handles.tr.echo(&replay.blocks);
     }
     repl.push_status();
 }

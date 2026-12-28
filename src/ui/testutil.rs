@@ -24,6 +24,9 @@ use crate::ui::surface::{SurfaceEffect, SurfaceState};
 /// The spinner's ten glyphs as one string, for "no spinner on screen" scans.
 pub(crate) const SPINNER_GLYPHS: &str = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
 
+/// A 144×36 PNG of noise: 72 columns by 9 rows in the largest box, and two chunks to a terminal.
+pub(crate) const WIDE_PNG: &[u8] = include_bytes!("../../tests/fixtures/images/noise-144x36.png");
+
 // --- the surface ------------------------------------------------------------
 
 /// One open surface driven exactly as the loop drives it: keys through the pure key ladder, rows

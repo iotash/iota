@@ -6,6 +6,7 @@
 
 pub mod block;
 pub mod facade;
+pub mod picture;
 
 pub use render::debug::install_region_trace;
 pub(crate) use runtime::handle::restore_terminal;

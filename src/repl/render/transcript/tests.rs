@@ -13,6 +13,7 @@ use crate::repl::render::diff::render_diff;
 use crate::repl::render::transcript::{Transcript, notify_digest};
 use crate::testing::{ScriptedUi, UiEvent};
 use crate::tool::{Artifact, ArtifactKind};
+use crate::ui::facade::ImageBlock;
 use pretty_assertions::assert_eq;
 
 fn dim(s: &str) -> String {
@@ -1173,6 +1174,37 @@ fn a_showcase_without_an_artifact_falls_back_to_the_classic_form() {
     assert_eq!(rec.joined(), want.join("\n"));
 }
 
+/// A half-block picture of `rows` over `caption`.
+fn picture(rows: &[&str], caption: &str) -> ImageBlock {
+    let rows = rows.iter().map(|&r| r.to_owned()).collect();
+    ImageBlock::half(rows, dim(caption))
+}
+
+/// A picture the terminal draws is handed over before the block that shows it.
+#[test]
+fn a_picture_is_registered_before_its_block_is_printed() {
+    use crate::app::graphics::Graphics;
+    let rec = Rec::default();
+    let tr = transcript(&rec);
+    let (block, sent) = crate::ui::picture::draw(
+        crate::ui::testutil::WIDE_PNG,
+        72,
+        14,
+        "cap".to_owned(),
+        Graphics::Kitty,
+    )
+    .expect("the fixture decodes");
+    tr.image(block, sent);
+    let events = rec.0.events();
+    assert!(
+        matches!(
+            events.as_slice(),
+            [UiEvent::Image { cols: 72, rows: 9 }, UiEvent::Print(rows)] if rows.len() == 10
+        ),
+        "{events:?}"
+    );
+}
+
 // An image block is the half-block
 // rows plus a dim caption in ONE block, paying one separator like every other block.
 #[test]
@@ -1183,13 +1215,13 @@ fn an_image_block_is_rows_plus_caption_for_one_separator() {
     let mut content = tr.content_block();
     content.push(&["Here you go."]);
     tr.close_content();
-    tr.image(&["ROW1".to_owned(), "ROW2".to_owned()], "🖼 saved: /x/y.png");
+    tr.image(picture(&["ROW1", "ROW2"], "🖼 saved: /x/y.png"), None);
 
     let want = [
         "print:Here you go.".to_owned(),
         "print:".to_owned(),
-        "print:  ROW1|  ROW2".to_owned(), // uniform two-space indent
-        format!("print:  {}", dim("🖼 saved: /x/y.png")),
+        // One block, uniform two-space indent.
+        format!("print:  ROW1|  ROW2|  {}", dim("🖼 saved: /x/y.png")),
     ];
     assert_eq!(rec.joined(), want.join("\n"));
 }
@@ -1204,15 +1236,14 @@ fn an_image_morphs_into_its_generation_widget_paying_no_second_separator() {
 
     tr.user("draw");
     tr.open_call("[image_generation …]");
-    tr.image(&["ROW".to_owned()], "🖼 saved: /p.png");
+    tr.image(picture(&["ROW"], "🖼 saved: /p.png"), None);
 
     let want = [
         "user:draw".to_owned(),
         "print:".to_owned(),
         "call:[image_generation …]".to_owned(),
         "settle".to_owned(),
-        "print:  ROW".to_owned(),
-        format!("print:  {}", dim("🖼 saved: /p.png")),
+        format!("print:  ROW|  {}", dim("🖼 saved: /p.png")),
     ];
     assert_eq!(rec.joined(), want.join("\n"));
 }
@@ -1229,7 +1260,7 @@ fn progressive_frames_settle_recorded_activity_before_morphing() {
     tr.open_call("[a]");
     tr.finish_call("[a]", "ok", false, Duration::from_secs(1), None);
     tr.image_widget(); // the first partial frame arrives
-    tr.image(&["ROW".to_owned()], "🖼 saved: /p.png");
+    tr.image(picture(&["ROW"], "🖼 saved: /p.png"), None);
 
     let mut classic_block = vec!["[a]".to_owned()];
     classic_block.extend(classic("ok", false));
@@ -1245,8 +1276,8 @@ fn progressive_frames_settle_recorded_activity_before_morphing() {
         "print:".to_owned(),
         "call:image".to_owned(), // a fresh widget hosts the frames
         "settle".to_owned(),
-        "print:  ROW".to_owned(), // …and the image morphs it
-        format!("print:  {}", dim("🖼 saved: /p.png")),
+        // …and the image morphs it
+        format!("print:  ROW|  {}", dim("🖼 saved: /p.png")),
     ];
     assert_eq!(rec.joined(), want.join("\n"));
 }

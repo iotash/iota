@@ -23,6 +23,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::ui::block::Block;
 use crate::ui::render::region::{LivePublish, RegionSnapshot};
+use crate::ui::runtime::screen::images::ImageOp;
 
 /// One message from the facade handle (WP45) to the `"iota-tui"` loop thread.
 pub(crate) enum UiMsg {
@@ -104,6 +105,8 @@ pub(crate) enum UiMsg {
     SurfaceCancel,
     /// Replaces the progress state (model.go:215 progressMsg).
     Progress(ProgressState),
+    /// A change to the pictures the terminal draws itself (`Ui::image`, `Ui::drop_images`).
+    Image(ImageOp),
     /// Attention ping text, already sanitized (model.go:217 notifyMsg).
     Notify(String),
     /// One in-band report (OSC 7501 or OSC 7577), already encoded by the host (`Ui::in_band`).

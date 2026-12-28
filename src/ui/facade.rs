@@ -920,6 +920,7 @@ impl Drop for DialogOpen<'_> {
 /// The unit [`Ui::print`] commits (`ui::block`): a fixed row, a block laid out from its source, or
 /// one still being written ([`Block::Live`], replaced in place each time it is committed again).
 pub use crate::ui::block::{Block, Layout, LiveId, UserBlock};
+pub use crate::ui::picture::{ImageBlock, Picture};
 
 /// Turn-scoped stream handle (ui.go `StreamSink`). `done()` drops a leaked preview and pops
 /// the turn cancel scope.
@@ -1147,6 +1148,15 @@ pub trait Ui: Send + Sync {
 
     /// Replaces the call widget's body rows wholesale (progressive image frames; ui.go:123).
     fn call_body(&self, rows: Vec<String>);
+
+    // pictures the terminal draws itself (`ui::picture`):
+
+    /// Has the screen hold `picture` and send it to the terminal; called before its block is printed.
+    /// The screen holds the last few: the block of one it lets go is half blocks from then on.
+    fn image(&self, picture: Picture);
+
+    /// Lets every picture go, here and in the terminal: their blocks are half blocks from then on.
+    fn drop_images(&self);
 
     // terminal signals (ui.go:287,295; host integration — T3):
 

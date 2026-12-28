@@ -14,6 +14,7 @@ use ratatui::layout::Size;
 
 use super::clipboard::{Clipboard, Copied};
 use super::osc;
+use super::screen::images::ImageOp;
 use super::screen::{Prompt, Screen, ViewOp};
 use crate::app::browser;
 use crate::app::env::Env;
@@ -137,6 +138,11 @@ impl<W: Write> Term<W> {
     /// Appends committed blocks to the conversation buffer; the next draw lays out and shows them.
     pub(crate) fn push(&mut self, blocks: Vec<crate::ui::block::Block>) {
         self.screen.push(blocks);
+    }
+
+    /// Applies a change to the pictures the terminal draws itself ([`Screen::image`]).
+    pub(crate) fn image(&mut self, op: ImageOp) {
+        self.screen.image(op);
     }
 
     /// Sets the conversation's tail slot — the running call's widget, or `None` ([`Screen::set_tail`]).

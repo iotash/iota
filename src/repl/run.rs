@@ -618,14 +618,17 @@ pub async fn run(params: RunParams) -> Result<(), ReplError> {
         if !msgs.is_empty() {
             let d = Arc::clone(&dispatch);
             let img_dir = lock(&writer).as_ref().map(SessionWriter::images_path);
-            let blocks = echo_rounds(
+            let replay = echo_rounds(
                 msgs,
                 |n| d.presentation(n) == crate::tool::Presentation::Surface,
                 usize::from(ui.width()),
                 img_dir.as_deref(),
                 pres.message_element(),
             );
-            ui.print(blocks);
+            for picture in replay.pictures {
+                ui.image(picture);
+            }
+            ui.print(replay.blocks);
         }
     }
     for notice in &notices {

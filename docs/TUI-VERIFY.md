@@ -291,6 +291,29 @@ parses them). The GUI terminals are not drivable from the test runner: tick thes
 - [ ] **4c.13** Outside tmux, `[docs](https://example.com)` in Ghostty and iTerm2 shows `docs` alone,
       in Terminal.app `docs (https://example.com)`; with `link_urls: always` Ghostty shows both.
 
+## 4d. Pictures (X-126)
+
+vt100 and tmux draw no graphics, so the suites pin the bytes only. Run every item in Ghostty AND in
+kitty (≥ 0.28), outside tmux, with an image provider.
+
+- [ ] **4d.1** A generated image is a sharp picture with its caption under it, its aspect right, no empty
+      or stray cells around it; nothing is typed into the composer by itself (a reply that leaked).
+- [ ] **4d.2** Scroll it half out at the top and at the bottom, by wheel and `PgUp`: it moves with the
+      text, cut at the edge. Open the completion list and a picker over it, close them: it is whole again.
+- [ ] **4d.3** Resize the window: the picture stays. Narrower than the picture it is half blocks in the
+      same rows; wide again, the picture.
+- [ ] **4d.4** `Ctrl+O`: half blocks in the scrollback. Any key: the picture is back. The same after
+      `Ctrl+Z` and `fg`, and after `Ctrl+G`'s editor.
+- [ ] **4d.5** Nine images: the first turns into half blocks, the last eight stay pictures. `/new`: all
+      of them half blocks.
+- [ ] **4d.6** Drag from above a picture to below its caption: the paste holds the caption and no
+      private-use characters.
+- [ ] **4d.7** `iota resume` of a session with images shows them as pictures. A JPEG or WebP reply too.
+- [ ] **4d.8** Exit, then `kill -TERM` twice in another run: the shell's screen is clean and holds no
+      picture.
+- [ ] **4d.9** Half blocks, no empty boxes: in tmux inside Ghostty, with `IOTA_IMAGES=off`, with
+      `NO_COLOR=1`, and in iTerm2, WezTerm and Terminal.app.
+
 ## 5. Window title (the title stack)
 
 - [x] 自动化：scenario 17 **5.1** On start the window/tab title becomes the session title (or the model while
