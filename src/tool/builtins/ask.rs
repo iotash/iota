@@ -1,6 +1,6 @@
 //! The `ask` toolset: model-initiated user interaction — `choose` (1–4
 //! single/multi select questions with an optional free-text answer) and `confirm` (one
-//! yes/no) — and `send_user_file`, which shows the user files ([`super::send_file`]). Pure UX, no side
+//! yes/no) — and `send_user_file`, which shows the user files (`send_file`). Pure UX, no side
 //! effects, no approval gate.
 //!
 //! The set is bound to the host's [`Interactor`]: with one (an interactive session) it

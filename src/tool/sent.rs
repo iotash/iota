@@ -1,5 +1,5 @@
 //! The files `send_user_file` showed: what one is, and the result text that names them. The text is both what
-//! the model reads and the session's record, so its writer ([`report`]) and its reader ([`read_report`], the
+//! the model reads and the session's record, so its writer (`report`) and its reader (`read_report`, the
 //! resume replay's) stand together here.
 //!
 //! ```text
