@@ -1,15 +1,17 @@
 //! The `ask` toolset: model-initiated user interaction — `choose` (1–4
 //! single/multi select questions with an optional free-text answer) and `confirm` (one
-//! yes/no). Pure UX, no side effects, no approval gate.
+//! yes/no) — and `send_user_file`, which shows the user files ([`super::send_file`]). Pure UX, no side
+//! effects, no approval gate.
 //!
 //! The set is bound to the host's [`Interactor`]: with one (an interactive session) it
-//! contributes both tools, without one (`-m`, any headless run) it contributes NOTHING —
-//! the model never sees tools it cannot use. Both calls are
+//! contributes its tools, without one (`-m`, any headless run) it contributes NOTHING —
+//! the model never sees tools it cannot use. The two questions are
 //! [`Presentation::Surface`]: they put their own
 //! questionnaire in front of the user, so the chat layer keeps them out of the activity
 //! panel and records the answers as their own block.
 
 use std::fmt::Write as _;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::BoxFuture;
@@ -21,6 +23,7 @@ use crate::tool::{
 };
 use serde_json::{Value, json};
 
+use super::send_file::SendFileTool;
 use crate::tool::args::{bool_arg, str_arg};
 use crate::tool::sets::{RawNode, SetError};
 
@@ -30,8 +33,8 @@ const ASK_MAX_QUESTIONS: usize = 4;
 /// Max runes of a question header — headers are tab chips, not sentences.
 const ASK_HEADER_MAX: usize = 16;
 
-/// `env.interactor` None → no tools; Some → `choose` + `confirm`, in
-/// that order. Never errors.
+/// `env.interactor` None → no tools; Some → `choose` + `confirm` + `send_user_file`, in
+/// that order. Never errors: an unreadable working directory leaves the root at `.`, as for `code`.
 pub fn new_ask_set(env: &ToolEnv, _node: Option<&RawNode>) -> Result<Vec<Arc<dyn Tool>>, SetError> {
     let Some(it) = env.interactor.clone() else {
         return Ok(Vec::new());
@@ -41,6 +44,9 @@ pub fn new_ask_set(env: &ToolEnv, _node: Option<&RawNode>) -> Result<Vec<Arc<dyn
             it: Arc::clone(&it),
         }),
         Arc::new(ConfirmTool { it }),
+        Arc::new(SendFileTool {
+            root: env.root().unwrap_or_else(|_| PathBuf::from(".")),
+        }),
     ])
 }
 
@@ -216,7 +222,7 @@ fn non_blank<'a>(s: &'a str, fallback: &'a str) -> &'a str {
 }
 
 /// `serde_json::Value` → the `ToolDef` schema map.
-fn object_of(v: Value) -> Option<JsonObject> {
+pub(super) fn object_of(v: Value) -> Option<JsonObject> {
     match v {
         Value::Object(m) => Some(m),
         _ => None,
@@ -368,7 +374,8 @@ mod tests {
             None,
         )
         .expect("ask set");
-        assert_eq!(tools.len(), 2, "the bound set contributes choose + confirm");
+        let names: Vec<String> = tools.iter().map(|t| t.def().name).collect();
+        assert_eq!(names, ["choose", "confirm", "send_user_file"]);
         let mut it = tools.into_iter();
         let choose = it.next().expect("choose");
         let confirm = it.next().expect("confirm");

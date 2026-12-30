@@ -211,11 +211,10 @@ impl CodeSet {
     /// machine without asking, so a jail here would only push the model into `cat`. Err text:
     /// `missing required argument: path`.
     pub(crate) fn read_path(&self, arg: &str) -> Result<PathBuf, ToolOutput> {
-        let trimmed = arg.trim();
-        if trimmed.is_empty() {
+        if arg.trim().is_empty() {
             return Err(ToolOutput::err("missing required argument: path"));
         }
-        Ok(paths::clean(&self.root.path.join(trimmed)))
+        Ok(crate::tool::args::resolve_path(&self.root.path, arg))
     }
 
     /// The write jail's classification. The path is [`Self::read_path`]'s (Err: `missing required
@@ -401,11 +400,7 @@ impl CodeSet {
     /// Root-relative slash path; `"."` for the root; absolute outside the project root (a read
     /// anywhere, a write under a granted directory) or when `rel` fails.
     pub(crate) fn display(&self, abs: &Path) -> String {
-        if !paths::within(&self.root.path, abs) {
-            return abs.display().to_string();
-        }
-        paths::rel(&self.root.path, abs)
-            .map_or_else(|| abs.display().to_string(), |r| paths::to_slash(&r))
+        crate::tool::args::display_path(&self.root.path, abs)
     }
 
     /// Records the mtime of a file `read_file` served.

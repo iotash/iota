@@ -13,6 +13,7 @@ pub mod usage;
 
 pub(crate) mod common;
 pub mod image_util;
+pub(crate) mod mime;
 pub mod think;
 pub mod usage_conv;
 

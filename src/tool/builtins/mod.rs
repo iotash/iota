@@ -7,6 +7,7 @@ pub mod agent;
 pub mod ask;
 pub mod code;
 pub mod memory;
+pub(crate) mod send_file;
 pub mod shell;
 
 /// The built-in tools that ask — those a tool grant can answer, so the names a config's `allow:` may list
@@ -16,7 +17,7 @@ pub const ASKING: [&str; 3] = [shell::SHELL_TOOL_NAME, "edit_file", "write_file"
 
 /// Every built-in tool, by wire name, in no particular order: what tells "never asks" from "no such tool" in a
 /// config's `allow:`. Pinned against a registry with every set enabled.
-pub const NAMES: [&str; 11] = [
+pub const NAMES: [&str; 12] = [
     "glob",
     "grep",
     "list_dir",
@@ -27,6 +28,7 @@ pub const NAMES: [&str; 11] = [
     "load_skill",
     "choose",
     "confirm",
+    crate::tool::sent::SEND_USER_FILE,
     memory::REMEMBER,
 ];
 

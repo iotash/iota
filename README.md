@@ -45,7 +45,8 @@ a model, a prompt, a set of tools — in one YAML file, and run them:
 - **The terminal is the interface.** A full-screen chat: streaming replies
   you can type over, markdown, tables and math rendered inline and laid out
   again when the window resizes, a conversation you scroll, search and select
-  with the mouse, file attachments, a model picker.
+  with the mouse, file attachments, a model picker. The model can hand you files:
+  an image is drawn in the conversation, any other file is a line with a link.
 - **No account, no daemon, no telemetry.** Child agents are `iota run <agent>
   -m "<task>"` from bash, like anything else.
 
@@ -115,7 +116,8 @@ not.
 
 ### Pictures (`IOTA_IMAGES`)
 
-In Ghostty and kitty the terminal draws a generated image in its own pixels.
+In Ghostty and kitty the terminal draws an image — a generated one, or a file the
+model shows you with `send_user_file` — in its own pixels.
 Elsewhere, in tmux and screen, and with `NO_COLOR`, it is drawn with colored
 block characters. `IOTA_IMAGES=off` uses the blocks everywhere;
 `IOTA_IMAGES=kitty` says that the terminal supports the Kitty graphics protocol

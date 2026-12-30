@@ -1148,6 +1148,79 @@ async fn showcase_expands_the_posted_diff_artifact() {
     assert_eq!(result.content, "ok");
 }
 
+/// `send_user_file` end to end through the real `ask` set: a standalone block, the group before it settled,
+/// and a tool message that carries the pictures shown beside the text the model reads.
+#[tokio::test]
+async fn sent_files_are_drawn_and_recorded() {
+    let t = tempfile::tempdir().expect("tempdir");
+    std::fs::write(t.path().join("q3.png"), crate::ui::testutil::WIDE_PNG).expect("png");
+    std::fs::write(t.path().join("r.html"), "x").expect("html");
+    let env = crate::tool::ToolEnv {
+        project_root: Some(t.path().to_path_buf()),
+        interactor: Some(crate::repl::Interactor::new() as Arc<dyn crate::tool::Interactor>),
+        ..crate::tool::ToolEnv::default()
+    };
+    let raw: crate::tool::sets::ToolsConfig = serde_norway::from_str("ask:\n").expect("tools");
+    let reg = crate::tool::Registry::build(&env, &raw, &mut |w| panic!("{w}"));
+    let fx = Fx::new(Arc::new(reg), quiet(2));
+    let p = stream(vec![
+        Round::calls(vec![call(
+            "c1",
+            "send_user_file",
+            serde_json::json!({"files": ["r.html", "q3.png", "no"], "caption": "Third\nquarter"}),
+        )]),
+        Round::calls(vec![call(
+            "c2",
+            "send_user_file",
+            serde_json::json!({"files": ["no"]}),
+        )]),
+        Round::text("done"),
+    ]);
+    let mut history = vec![Message::user("show me")];
+    fx.turn(&p, &mut history).await.outcome.expect("turn");
+
+    let events = fx.events();
+    let lines: Vec<String> = printed(&events)
+        .iter()
+        .map(|l| crate::text::ansi::strip_ansi(l))
+        .collect();
+    let head = lines
+        .iter()
+        .position(|l| l == "[send_user_file] 2 files")
+        .unwrap_or_else(|| panic!("no header: {lines:#?}"));
+    assert_eq!(lines[head + 1], "  Third quarter");
+    assert_eq!(lines[head + 2], "  📎 r.html · text/html · 1 B");
+    let caption = lines
+        .iter()
+        .position(|l| l == "  🖼 q3.png")
+        .expect("caption");
+    assert!(lines[head + 3..caption].iter().all(|l| l.contains('▀')));
+    assert_eq!(caption, head + 3 + 9, "144×36 in 72 columns is nine rows");
+    assert_eq!(lines[caption + 1], "  Not shown: no: file does not exist");
+    assert!(
+        printed(&events).iter().any(|l| l.contains(&format!(
+            "\x1b]8;;file://{}",
+            t.path().join("r.html").display()
+        ))),
+        "the card is a link"
+    );
+
+    let results: Vec<&Message> = history.iter().filter(|m| m.role() == Role::Tool).collect();
+    assert!(
+        results[0]
+            .content
+            .starts_with("Shown to the user:\n- r.html")
+    );
+    let [picture] = results[0].attachments.as_slice() else {
+        panic!("one picture: {:?}", results[0].attachments.len());
+    };
+    assert_eq!(picture.filename, "q3.png");
+    assert_eq!(picture.data, crate::ui::testutil::WIDE_PNG);
+    // Nothing shown: the classic error block, nothing recorded beside its text.
+    assert!(results[1].is_error() && results[1].attachments.is_empty());
+    assert!(lines.iter().any(|l| l == "[send_user_file]"), "{lines:#?}");
+}
+
 // A `Note` artifact rides the classic
 // event row's trailing detail instead of expanding.
 #[tokio::test]

@@ -18,7 +18,7 @@
 //! total Rust twin for composite JSON (see [`go_value`]).
 
 use crate::provider::model::JsonObject;
-use crate::provider::model::Message;
+use crate::provider::model::{Message, Role};
 use serde_json::Value;
 use tiktoken::CoreBpe;
 
@@ -121,7 +121,8 @@ impl TokenCounter {
 
     /// Tokens a history occupies (`chat/tokens.go` `countMessages`): content + reasoning +
     /// a flat framing charge per message, every tool call's name and argument pairs, and
-    /// [`ATTACHMENT_TOKENS`] per attachment.
+    /// [`ATTACHMENT_TOKENS`] per attachment — a tool result's excepted: those are what the user was shown,
+    /// and no provider is sent them.
     pub fn count_messages(self, msgs: &[Message]) -> u64 {
         let mut total: u64 = 0;
         for m in msgs {
@@ -132,7 +133,9 @@ impl TokenCounter {
                     total += self.count(k) + self.count(&go_value(v));
                 }
             }
-            total += u64::try_from(m.attachments.len()).unwrap_or(0) * ATTACHMENT_TOKENS;
+            if m.role() != Role::Tool {
+                total += u64::try_from(m.attachments.len()).unwrap_or(0) * ATTACHMENT_TOKENS;
+            }
         }
         total
     }
@@ -273,6 +276,12 @@ mod tests {
             + c.count("/tmp/x")
             + super::ATTACHMENT_TOKENS;
         assert_eq!(c.count_messages(&msgs), want);
+        // A tool result's pictures are the user's: no provider is sent them.
+        let mut shown =
+            crate::provider::model::Message::tool_reply("1", "send_user_file", "ok", false);
+        let bare = c.count_messages(std::slice::from_ref(&shown));
+        shown.attachments = vec![crate::provider::model::Attachment::default()];
+        assert_eq!(c.count_messages(&[shown]), bare);
         assert_eq!(c.count_messages(&[]), 0);
     }
 

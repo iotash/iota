@@ -7,16 +7,19 @@
 //! results collapses into the live summary's timeless form, a dim `"◇ ran N tool(s)"` line,
 //! and a background job's end joins it as the live group counts it (`· job b1 finished`), or is
 //! its own line when the round ran nothing else — except interactive tools, whose results replay as their `"?"` record blocks: those
-//! are the user's own answers. Reasoning and tool bodies are never replayed.
+//! are the user's own answers — and `send_user_file`, whose files replay as the block they were shown in.
+//! Reasoning and other tool bodies are never replayed.
 
 use std::path::Path;
 
 use crate::headless::images::{IMAGE_INDENT_COLS, IMAGE_MAX_COLS, IMAGE_MAX_ROWS};
 use crate::markdown::hyperlink;
-use crate::provider::model::{Attachment, Message, Role};
+use crate::provider::model::{Attachment, JsonObject, Message, Role};
 use crate::sync::lock;
+use crate::tool::sent::{SEND_USER_FILE, read_report};
 
 use crate::repl::render::group::{ask_record_lines, job_fail_rows, job_segments, jobs_alone};
+use crate::repl::render::sent::sent_blocks;
 use crate::repl::render::styles::{dim, red};
 use crate::shell::jobs::JobEnd;
 use crate::ui::facade::{Block, Picture, UserBlock};
@@ -226,6 +229,9 @@ pub(crate) struct Replay {
 /// still exists there re-renders under the live turn's clickable-path caption
 /// ([`echo_image`]), and a user attachment still on disk gets the same clickable marker.
 ///
+/// `root` is the project root the relative paths of a `send_user_file` result start from: its files replay as
+/// the block they were shown in, the pictures out of the message, a path that is gone without its link.
+///
 /// `claimed` is the element name the host wraps its own messages in
 /// (`host::Presenter::message_element`): a user message that is exactly one such element replays
 /// under its tab, as the live block drew it.
@@ -234,6 +240,7 @@ pub(crate) fn echo_rounds(
     interactive: impl Fn(&str) -> bool,
     width: usize,
     img_dir: Option<&Path>,
+    root: &Path,
     claimed: Option<&str>,
 ) -> Replay {
     let mut w = Echo::default();
@@ -251,7 +258,7 @@ pub(crate) fn echo_rounds(
         .collect();
 
     let mut act = Activity::default();
-    for msg in msgs {
+    for (at, msg) in msgs.iter().enumerate() {
         match msg.role() {
             // A job's end joins the round's activity, as it joined the live group: its headline is
             // what the transcript drew from, the rest of its text is the job output the model read,
@@ -324,7 +331,28 @@ pub(crate) fn echo_rounds(
                     w.write("\n");
                     continue;
                 }
-                act.tools += 1;
+                let sent = if msg.tool_call_name() == SEND_USER_FILE {
+                    read_report(&msg.content, &msg.attachments, root)
+                } else {
+                    Vec::new()
+                };
+                if sent.is_empty() {
+                    act.tools += 1;
+                    continue;
+                }
+                flush_activity(&mut w, &mut act);
+                // The caption is the call's: the nearest one before the result with its id.
+                let no_args = JsonObject::new();
+                let args = msgs[..at]
+                    .iter()
+                    .rev()
+                    .flat_map(Message::tool_calls)
+                    .find(|c| c.id == msg.tool_call_id())
+                    .map_or(&no_args, |c| &c.arguments);
+                let (blocks, shown) = sent_blocks(args, &sent, &msg.content, width);
+                pictures.extend(shown);
+                w.extend(blocks);
+                w.write("\n");
             }
             Role::System => {}
         }
@@ -444,7 +472,7 @@ mod tests {
         img_dir: Option<&Path>,
         claimed: Option<&str>,
     ) -> Vec<Block> {
-        super::echo_rounds(msgs, interactive, width, img_dir, claimed).blocks
+        super::echo_rounds(msgs, interactive, width, img_dir, Path::new("/"), claimed).blocks
     }
 
     /// One attachment's rows.
@@ -923,6 +951,53 @@ mod tests {
         assert!(
             out.contains("📎 gen-1.png"),
             "a cut-off canvas must keep its marker:\n{out}"
+        );
+    }
+
+    /// `send_user_file` replays as its live block: the caption out of its call, the files out of the result's
+    /// text, the picture out of the message; the file that is still there is a link, the one that is gone is
+    /// not. It is no part of the round's `ran N tools`; a call that showed nothing is.
+    #[test]
+    fn sent_files_replay_as_their_block() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a.csv"), "1").expect("write");
+        let mut call = calls("send_user_file");
+        call.as_assistant_mut().unwrap().tool_calls[0]
+            .arguments
+            .insert("caption".to_owned(), "Sales".into());
+        let mut sent = tool(
+            "send_user_file",
+            "Shown to the user:\n- gone.png (image/png, 75 B, 2×2)\n- a.csv (text/csv, 1 B)\n\
+             Not shown: x: is a directory",
+        );
+        sent.attachments = vec![Attachment {
+            filename: "gone.png".to_owned(),
+            mime_type: "image/png".to_owned(),
+            data: RB_2X2_PNG.to_vec(),
+        }];
+        let msgs = vec![
+            user("q"),
+            tool("shell", "ok"),
+            call,
+            sent,
+            tool("send_user_file", "Not shown: y: file does not exist").with_error(true),
+        ];
+        let blocks = super::echo_rounds(&msgs, no_ask, 80, None, dir.path(), None).blocks;
+        let text = crate::text::ansi::strip_ansi(&rendered(&blocks).join("\n"));
+        let at = text.find("◇ ran 1 tool\n").expect("the call before it");
+        let block = "[send_user_file] 2 files\n  Sales\n  ▀▀\n  🖼 gone.png\n  📎 a.csv · text/csv · 1 B\n  \
+                     Not shown: x: is a directory\n\n◇ ran 1 tool";
+        assert!(text[at..].contains(block), "{text}");
+        let raw = rendered(&blocks).join("\n");
+        let link = format!("file://{}", dir.path().join("a.csv").display());
+        assert!(
+            raw.contains(&link) && !raw.contains("gone.png\x1b]8"),
+            "{raw}"
+        );
+        assert_eq!(
+            raw.matches("file://").count(),
+            1,
+            "a file that is gone has no link"
         );
     }
 

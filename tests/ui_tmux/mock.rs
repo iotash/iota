@@ -29,7 +29,7 @@
 //! | `runfg:<cmd>` | the same call in the foreground (no `background` key)          |
 //! | `runtail:<cmd>` | the foreground call, then [`TRAILING`] as content AFTER it — a model that keeps talking past its call |
 //! | `runanon:<cmd>` | the same, but the arguments arrive BEFORE the call's name (an anonymous composing delta) |
-//! | `call:<name>` | ONE call of the tool `<name>` (an MCP tool's wire name) with `{}`, `finish_reason: tool_calls` |
+//! | `call:<name> [<json>]` | ONE call of the tool `<name>` (an MCP tool's wire name) with the argument object `<json>`, else `{}`, `finish_reason: tool_calls` |
 //! | `hang:<word>` | the `200` head, then not one byte until the client walks away   |
 //! | `openend:<word>` | the full `echo:` answer through `[DONE]`, then the body held open (no last chunk) |
 //! | anything else | `echo: <the message>`                                        |
@@ -453,7 +453,8 @@ fn stream_reply(sock: &mut TcpStream, prompt: &str, after_tool: bool) -> std::io
         content(sock, TRAILING)?;
         finish = "tool_calls";
     } else if let Some(name) = prompt.strip_prefix("call:") {
-        named_call(sock, name.trim(), "{}")?;
+        let (name, args) = name.trim().split_once(' ').unwrap_or((name.trim(), "{}"));
+        named_call(sock, name, args)?;
         finish = "tool_calls";
     } else if let Some(cmd) = prompt.strip_prefix("runanon:") {
         anonymous_tool_call(sock, cmd.trim())?;

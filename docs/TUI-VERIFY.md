@@ -314,6 +314,10 @@ kitty (≥ 0.28), outside tmux, with an image provider.
 - [ ] **4d.9** Half blocks, no empty boxes: in tmux inside Ghostty, with `IOTA_IMAGES=off`, with
       `NO_COLOR=1`, and in iTerm2, WezTerm and Terminal.app.
 
+- [ ] **4d.10** Ask the model to show you a chart and an HTML file with `send_user_file` (X-127): the chart is
+      a sharp picture, its caption and the `📎` line open the files by the terminal's own gesture. `iota
+      resume`: the same block. *(Half blocks, rows and links: scenario 66.)*
+
 ## 5. Window title (the title stack)
 
 - [x] 自动化：scenario 17 **5.1** On start the window/tab title becomes the session title (or the model while

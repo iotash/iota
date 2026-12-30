@@ -7,6 +7,7 @@ pub(crate) mod diff;
 pub(crate) mod group;
 pub(crate) mod mcpreport;
 pub(crate) mod replay;
+pub(crate) mod sent;
 pub(crate) mod styles;
 pub(crate) mod transcript;
 pub(crate) mod uisink;

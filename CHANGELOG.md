@@ -16,6 +16,13 @@ All notable changes to iota are recorded here. The same notes, rendered, are at
   all but the last 8 pictures. `IOTA_IMAGES=off` turns the real pictures
   off; `IOTA_IMAGES=kitty` turns them on in a terminal iota does not know
   that supports the Kitty graphics protocol with Unicode placeholders.
+- **The model can show you files.** With the new tool `send_user_file` it
+  puts up to 8 files into the conversation: an image is drawn there, any
+  other file is one line with its type, its size and a link your terminal
+  opens. It asks nothing, since the files go to your screen and not to the
+  model. A resumed session shows them again, the pictures even when the
+  files are gone: a copy of each picture is kept in the session. The tool
+  is in the `ask` set, so `-m` does not have it.
 - **Reconnecting an MCP server from `/tools` logs in when it has to.**
   Enter on a server's page still reconnects first. When the server then
   needs a login (there was none, or the stored one was rejected), iota

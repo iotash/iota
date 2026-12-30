@@ -22,7 +22,7 @@ use crate::repl::render::styles::{dim, red, truncate_runes};
 use crate::repl::render::transcript::{BlockKind, Inner, Transcript};
 use crate::shell::jobs::{JobEnd, JobOutcome};
 use crate::text::go_duration;
-use crate::ui::facade::{Block, Layout};
+use crate::ui::facade::{Block, Layout, Picture};
 use crate::ui::render::label::paint_label;
 
 /// Aggregation state for one activity group (transcript.go `activityGroup`). The group
@@ -412,6 +412,16 @@ pub(crate) fn ask_record_lines(result: &str, is_error: bool) -> Vec<String> {
         .collect()
 }
 
+/// The showcase widget gives way to `blocks`.
+fn settle_expanded(inner: &mut Inner, blocks: Vec<Block>) {
+    inner.grp = ActivityGroup::default();
+    if inner.last != BlockKind::Activity {
+        inner.begin(BlockKind::Activity);
+    }
+    inner.u.close_preview();
+    inner.push(blocks);
+}
+
 impl Transcript {
     /// Raises the tool-call lifecycle widget into the current group, or relabels it in
     /// place (transcript.go `openCall`). While the thinking widget owns the slot or
@@ -560,12 +570,17 @@ impl Transcript {
                 Block::rows(lines)
             }
         };
-        inner.grp = ActivityGroup::default();
-        if inner.last != BlockKind::Activity {
-            inner.begin(BlockKind::Activity);
+        settle_expanded(&mut inner, blocks);
+    }
+
+    /// Morphs the showcase widget into the block of the files a `send_user_file` call showed
+    /// ([`sent_blocks`](crate::repl::render::sent::sent_blocks)), its pictures registered first.
+    pub(crate) fn settle_sent(&self, blocks: Vec<Block>, pictures: Vec<Picture>) {
+        let mut inner = self.lock();
+        for picture in pictures {
+            inner.u.image(picture);
         }
-        inner.u.close_preview();
-        inner.push(blocks);
+        settle_expanded(&mut inner, blocks);
     }
 
     /// Raises the thinking segment into the group's widget (transcript.go

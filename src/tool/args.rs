@@ -2,9 +2,10 @@
 
 use std::{
     io::{ErrorKind, Read},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
+use crate::app::paths;
 use crate::tool::ToolOutput;
 
 use crate::provider::model::JsonObject;
@@ -47,6 +48,20 @@ pub(crate) fn bool_arg(args: &JsonObject, key: &str, default: bool) -> bool {
         },
         _ => default,
     }
+}
+
+/// Where a path argument points: a relative one joined to the project root, an absolute one as is, cleaned
+/// lexically.
+pub(crate) fn resolve_path(root: &Path, arg: &str) -> PathBuf {
+    paths::clean(&root.join(arg.trim()))
+}
+
+/// Root-relative slash path; `"."` for the root; absolute outside it or when `rel` fails.
+pub(crate) fn display_path(root: &Path, abs: &Path) -> String {
+    if !paths::within(root, abs) {
+        return abs.display().to_string();
+    }
+    paths::rel(root, abs).map_or_else(|| abs.display().to_string(), |r| paths::to_slash(&r))
 }
 
 /// Err texts embed the ABSOLUTE path: `file does not exist: {p}`, `cannot access {p}: {e}`,

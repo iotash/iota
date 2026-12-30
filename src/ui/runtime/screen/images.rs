@@ -22,6 +22,11 @@ use crate::ui::picture::Picture;
 /// well inside its quota (320 MB in kitty), and few enough to send again on every way in.
 pub(crate) const IMAGE_CAP: usize = 8;
 
+const _: () = assert!(
+    crate::tool::builtins::send_file::SEND_MAX_FILES <= IMAGE_CAP,
+    "one call's pictures are all held"
+);
+
 /// The longest payload of one command, the protocol's limit.
 const CHUNK: usize = 4096;
 

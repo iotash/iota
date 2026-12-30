@@ -22,6 +22,9 @@ pub struct RunCtx {
     /// `None` in headless loops and tests — every `post_artifact` is then a no-op.
     /// The interactive walk injects a FRESH slot per call and drains it after.
     pub artifact: Option<ArtifactSlot>,
+    /// Where `send_user_file` leaves the files it shows, for the interactive walk to draw and record; `None`
+    /// where nothing is drawn.
+    pub sent: Option<SentSlot>,
     /// What the user allowed THIS call under at the approval gate, for a call the tool bound to a location
     /// ([`crate::tool::ApprovalSubject`]): set by the interactive walk once the gate answers yes, `None`
     /// everywhere else — headless loops, parallel batches, ungated calls, tests. A tool whose call needs the
@@ -129,6 +132,22 @@ impl ArtifactSlot {
     /// Drains the slot.
     pub fn take(&self) -> Option<crate::tool::Artifact> {
         lock(&self.0).take()
+    }
+}
+
+/// The files one `send_user_file` call shows, handed from the tool to the walk like an [`ArtifactSlot`].
+#[derive(Clone, Default)]
+pub struct SentSlot(Arc<Mutex<Vec<crate::tool::sent::SentFile>>>);
+
+impl SentSlot {
+    /// Stores the call's files.
+    pub fn post(&self, files: Vec<crate::tool::sent::SentFile>) {
+        *lock(&self.0) = files;
+    }
+
+    /// Drains the slot.
+    pub fn take(&self) -> Vec<crate::tool::sent::SentFile> {
+        std::mem::take(&mut *lock(&self.0))
     }
 }
 

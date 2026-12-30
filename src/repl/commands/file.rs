@@ -12,6 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::provider::mime;
 use crate::provider::model::Attachment;
 use crate::ui::facade::{Panel, TabbedSpec};
 
@@ -19,60 +20,6 @@ use crate::repl::run::Repl;
 
 /// The attachment size ceiling (chat/file.go `maxFileSize`) — 20 MiB.
 const MAX_FILE_SIZE: u64 = 20 * 1024 * 1024;
-
-/// Extension → MIME type (chat/file.go `mimeTypes`). An extension that is not here is
-/// REFUSED rather than guessed: a provider that rejects an unknown part fails the whole
-/// turn, and a wrong guess is worse than a clear "unsupported file type".
-const MIME_TYPES: &[(&str, &str)] = &[
-    (".jpg", "image/jpeg"),
-    (".jpeg", "image/jpeg"),
-    (".png", "image/png"),
-    (".gif", "image/gif"),
-    (".webp", "image/webp"),
-    (".pdf", "application/pdf"),
-    (".txt", "text/plain"),
-    (".md", "text/plain"),
-    (".go", "text/plain"),
-    (".py", "text/plain"),
-    (".js", "text/plain"),
-    (".ts", "text/plain"),
-    (".jsx", "text/plain"),
-    (".tsx", "text/plain"),
-    (".java", "text/plain"),
-    (".c", "text/plain"),
-    (".cpp", "text/plain"),
-    (".h", "text/plain"),
-    (".rs", "text/plain"),
-    (".rb", "text/plain"),
-    (".sh", "text/plain"),
-    (".yaml", "text/plain"),
-    (".yml", "text/plain"),
-    (".json", "text/plain"),
-    (".xml", "text/plain"),
-    (".html", "text/plain"),
-    (".css", "text/plain"),
-    (".sql", "text/plain"),
-    (".csv", "text/plain"),
-    (".log", "text/plain"),
-    (".toml", "text/plain"),
-    (".ini", "text/plain"),
-    (".cfg", "text/plain"),
-    (".conf", "text/plain"),
-];
-
-/// Go `filepath.Ext`: everything from the LAST `'.'` of the final path element, or `""`.
-///
-/// Not `Path::extension`, which treats a leading dot as the stem — Go calls `".env"` an
-/// extension, and the refusal message names it. The table lookup is what decides; this
-/// only has to agree with Go about what the string IS.
-fn go_ext(path: &Path) -> String {
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    name.rfind('.')
-        .map_or_else(String::new, |i| name[i..].to_lowercase())
-}
 
 /// Why an attachment was refused (chat/file.go:59-92), in the order the checks run; every
 /// Display text is Go's, the OS text carried where Go's `%w` carried it.
@@ -107,12 +54,7 @@ pub(crate) enum AttachError {
 /// `DetectMimeType`). The extension is lower-cased; a file without one gets `""`, whose
 /// message reads `"unsupported file type: "`, exactly as in Go.
 pub(crate) fn detect_mime_type(path: &Path) -> Result<&'static str, AttachError> {
-    let ext = go_ext(path);
-    MIME_TYPES
-        .iter()
-        .find(|(k, _)| *k == ext)
-        .map(|(_, v)| *v)
-        .ok_or(AttachError::UnsupportedType(ext))
+    mime::of(path).ok_or_else(|| AttachError::UnsupportedType(mime::go_ext(path)))
 }
 
 /// Expands a leading `"~/"` against `home` (chat/file.go `ReadAttachment`). A host with

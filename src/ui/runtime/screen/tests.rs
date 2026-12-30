@@ -177,7 +177,15 @@ fn the_exit_after_a_resume_writes_only_the_replayed_rounds() {
             ]
         })
         .collect();
-    let lines = echo_rounds(resume_echo(&history), |_| false, 40, None, None).blocks;
+    let lines = echo_rounds(
+        resume_echo(&history),
+        |_| false,
+        40,
+        None,
+        std::path::Path::new("/"),
+        None,
+    )
+    .blocks;
     let (mut s, buf) = screen(40, 12);
     s.push(lines);
     s.draw_frame(&frame(40), None).unwrap();

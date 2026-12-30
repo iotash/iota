@@ -95,6 +95,7 @@
 //! | `63-program-resume.sh` | program-resume | — (`OSC7577_TOKEN` in the pane's shell, the bytes off `pipe-pane`: no report before the first saved turn, then one, decoding to `iota resume <the banner's id>` in the pane's directory, iota's pid, the mac verified; Ctrl+D writes `clear=1`, the token never written; a second chat's report, then `kill-server` (SIGHUP) writes no withdrawal; the reported argv run as a terminal would — bare `iota` on PATH, the reported directory — brings the session back with its question, and again after that run is SIGKILLed) |
 //! | `64-job-events.sh` | TUI-VERIFY §8.10, X-124 | — (a background job's end as an event of the activity group: mid-turn, its `✓ job b1 · …` row in the running widget with the detail `1 tool · 1 job` and the group's one summary `◇ ran 1 tool in 2s · job b1 finished`; idle, the job's own dim line above the reply; failed, the red `✗ job b3 · exit 3 after …` row alone; killed from the Kill tab, the dim `◇ job b4 · killed · …`; never the bracket headline) |
 //! | `65-hyperlinks.sh` | TUI-VERIFY §4c.11, X-125 | — (OSC 8 on a link's cells, wrapped and wide ones too, in the pane and through a tmux client; a click opens, a right-click copies the URL, a drag, a double-click and a `file:` link do neither; `mouse: false`, `NO_COLOR`; the address hidden under `FORCE_HYPERLINK=1` alone, back with `link_urls: always`) |
+//! | `66-send-user-file.sh` | X-127 | — (`send_user_file` called by the model with an HTML file, a picture and a path that is not there: the block's rows, the card a hyperlink, the half blocks over their caption, the refusal; the same block after `iota resume`, the picture out of the bundle and without its link once the file is gone) |
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -860,6 +861,13 @@ fn tmux_job_events() {
 #[test]
 fn tmux_hyperlinks() {
     run_scenario("65-hyperlinks.sh");
+}
+
+/// DIVERGENCES X-127 — the files a model hands over with `send_user_file`: the card, the picture and the
+/// refusal in one block, and the same block out of the session's bundle after a resume.
+#[test]
+fn tmux_send_user_file() {
+    run_scenario("66-send-user-file.sh");
 }
 
 /// M2 (tui-plan §7) — a measurement, not a check: the bytes the tmux iota runs in sends to its own

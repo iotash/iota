@@ -19,6 +19,7 @@ pub(crate) mod dispatch;
 pub mod error;
 pub mod fmt;
 pub mod grants;
+pub mod sent;
 pub mod sets;
 pub(crate) mod yaml11;
 
