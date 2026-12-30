@@ -19,8 +19,8 @@ pub(crate) mod dispatch;
 pub mod error;
 pub mod fmt;
 pub mod grants;
-pub mod sent;
 pub mod sets;
+pub mod shown;
 pub(crate) mod yaml11;
 
 pub use approval::Approval;

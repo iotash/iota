@@ -7,8 +7,8 @@ pub mod agent;
 pub mod ask;
 pub mod code;
 pub mod memory;
-pub(crate) mod send_file;
 pub mod shell;
+pub(crate) mod show_file;
 
 /// The built-in tools that ask — those a tool grant can answer, so the names a config's `allow:` may list
 /// (docs/design/config-allow.md §3.3): the ones whose argument-less probe (`requires_approval(None)`) is true
@@ -28,7 +28,7 @@ pub const NAMES: [&str; 12] = [
     "load_skill",
     "choose",
     "confirm",
-    crate::tool::sent::SEND_USER_FILE,
+    crate::tool::shown::SHOW_FILE,
     memory::REMEMBER,
 ];
 

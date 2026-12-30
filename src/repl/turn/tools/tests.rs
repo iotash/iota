@@ -1148,10 +1148,10 @@ async fn showcase_expands_the_posted_diff_artifact() {
     assert_eq!(result.content, "ok");
 }
 
-/// `send_user_file` end to end through the real `ask` set: a standalone block, the group before it settled,
+/// `show_file` end to end through the real `ask` set: a standalone block, the group before it settled,
 /// and a tool message that carries the pictures shown beside the text the model reads.
 #[tokio::test]
-async fn sent_files_are_drawn_and_recorded() {
+async fn shown_files_are_drawn_and_recorded() {
     let t = tempfile::tempdir().expect("tempdir");
     std::fs::write(t.path().join("q3.png"), crate::ui::testutil::WIDE_PNG).expect("png");
     std::fs::write(t.path().join("r.html"), "x").expect("html");
@@ -1166,12 +1166,12 @@ async fn sent_files_are_drawn_and_recorded() {
     let p = stream(vec![
         Round::calls(vec![call(
             "c1",
-            "send_user_file",
+            "show_file",
             serde_json::json!({"files": ["r.html", "q3.png", "no"], "caption": "Third\nquarter"}),
         )]),
         Round::calls(vec![call(
             "c2",
-            "send_user_file",
+            "show_file",
             serde_json::json!({"files": ["no"]}),
         )]),
         Round::text("done"),
@@ -1186,7 +1186,7 @@ async fn sent_files_are_drawn_and_recorded() {
         .collect();
     let head = lines
         .iter()
-        .position(|l| l == "[send_user_file] 2 files")
+        .position(|l| l == "[show_file] 2 files")
         .unwrap_or_else(|| panic!("no header: {lines:#?}"));
     assert_eq!(lines[head + 1], "  Third quarter");
     assert_eq!(lines[head + 2], "  📎 r.html · text/html · 1 B");
@@ -1218,7 +1218,7 @@ async fn sent_files_are_drawn_and_recorded() {
     assert_eq!(picture.data, crate::ui::testutil::WIDE_PNG);
     // Nothing shown: the classic error block, nothing recorded beside its text.
     assert!(results[1].is_error() && results[1].attachments.is_empty());
-    assert!(lines.iter().any(|l| l == "[send_user_file]"), "{lines:#?}");
+    assert!(lines.iter().any(|l| l == "[show_file]"), "{lines:#?}");
 }
 
 // A `Note` artifact rides the classic

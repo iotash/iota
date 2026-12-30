@@ -1,4 +1,4 @@
-//! The block of a `send_user_file` call: the header, the caption, then the files in order — an image drawn
+//! The block of a `show_file` call: the header, the caption, then the files in order — an image drawn
 //! like a generated one, any other file one line. The live walk and the resume replay both make it here.
 
 use crate::headless::images::{IMAGE_INDENT_COLS, IMAGE_MAX_COLS, IMAGE_MAX_ROWS};
@@ -8,21 +8,21 @@ use crate::repl::render::replay::file_exists;
 use crate::repl::render::styles::{dim, red};
 use crate::tool::args::str_arg;
 use crate::tool::fmt::{LabelBody, ToolLabel};
-use crate::tool::sent::{SEND_USER_FILE, SentFile, one_line, refusals};
+use crate::tool::shown::{SHOW_FILE, ShownFile, one_line, refusals};
 use crate::ui::facade::{Block, Picture};
 use crate::ui::render::label::paint_label;
 
 /// The block of the call `args` that showed `files`, `result` its text (what was not shown is there), at
 /// `width` columns, and the pictures to register before it is printed.
-pub(crate) fn sent_blocks(
+pub(crate) fn shown_blocks(
     args: &JsonObject,
-    files: &[SentFile],
+    files: &[ShownFile],
     result: &str,
     width: usize,
 ) -> (Vec<Block>, Vec<Picture>) {
     let indent = " ".repeat(IMAGE_INDENT_COLS);
     let header = paint_label(&ToolLabel {
-        name: SEND_USER_FILE.to_owned(),
+        name: SHOW_FILE.to_owned(),
         body: LabelBody::Phrase(String::new()),
     });
     let unit = if files.len() == 1 { "file" } else { "files" };
@@ -63,7 +63,7 @@ pub(crate) fn sent_blocks(
 }
 
 /// The file's name, a link to it while it is there.
-fn linked(file: &SentFile) -> String {
+fn linked(file: &ShownFile) -> String {
     if !file_exists(&file.path) {
         return file.name.clone();
     }

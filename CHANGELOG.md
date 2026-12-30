@@ -16,7 +16,7 @@ All notable changes to iota are recorded here. The same notes, rendered, are at
   all but the last 8 pictures. `IOTA_IMAGES=off` turns the real pictures
   off; `IOTA_IMAGES=kitty` turns them on in a terminal iota does not know
   that supports the Kitty graphics protocol with Unicode placeholders.
-- **The model can show you files.** With the new tool `send_user_file` it
+- **The model can show you files.** With the new tool `show_file` it
   puts up to 8 files into the conversation: an image is drawn there, any
   other file is one line with its type, its size and a link your terminal
   opens. It asks nothing, since the files go to your screen and not to the

@@ -23,7 +23,7 @@ use crate::ui::picture::Picture;
 pub(crate) const IMAGE_CAP: usize = 8;
 
 const _: () = assert!(
-    crate::tool::builtins::send_file::SEND_MAX_FILES <= IMAGE_CAP,
+    crate::tool::builtins::show_file::SHOW_MAX_FILES <= IMAGE_CAP,
     "one call's pictures are all held"
 );
 

@@ -1,4 +1,4 @@
-//! The files `send_user_file` showed: what one is, and the result text that names them. The text is both what
+//! The files `show_file` showed: what one is, and the result text that names them. The text is both what
 //! the model reads and the session's record, so its writer (`report`) and its reader (`read_report`, the
 //! resume replay's) stand together here.
 //!
@@ -16,7 +16,7 @@ use crate::provider::model::Attachment;
 use crate::tool::args::resolve_path;
 
 /// The tool's wire name.
-pub(crate) const SEND_USER_FILE: &str = "send_user_file";
+pub(crate) const SHOW_FILE: &str = "show_file";
 
 /// The line above the files shown.
 const SHOWN: &str = "Shown to the user:";
@@ -27,7 +27,7 @@ const NOT_DRAWN: &str = "not drawn: ";
 
 /// One file shown to the user.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SentFile {
+pub struct ShownFile {
     /// Where it is, for the link.
     pub path: PathBuf,
     /// Its path as shown: relative to the project root inside it, absolute outside, on one line.
@@ -38,7 +38,7 @@ pub struct SentFile {
     pub image: Option<Attachment>,
 }
 
-impl SentFile {
+impl ShownFile {
     /// The third fact of an image that cannot be drawn.
     pub(crate) fn not_drawn(why: &str) -> String {
         format!("{NOT_DRAWN}{}", one_line(why))
@@ -88,11 +88,11 @@ pub(crate) fn one_line(s: &str) -> String {
 }
 
 /// The result text for the files shown and the `(path, reason)` of those that were not.
-pub(crate) fn report(files: &[SentFile], refused: &[(String, String)]) -> String {
+pub(crate) fn report(files: &[ShownFile], refused: &[(String, String)]) -> String {
     let mut lines = Vec::new();
     if !files.is_empty() {
         lines.push(SHOWN.to_owned());
-        lines.extend(files.iter().map(SentFile::line));
+        lines.extend(files.iter().map(ShownFile::line));
     }
     lines.extend(
         refused
@@ -103,13 +103,13 @@ pub(crate) fn report(files: &[SentFile], refused: &[(String, String)]) -> String
 }
 
 /// The files a recorded result shows, each drawn one with its picture out of the message's `attachments`.
-pub(crate) fn read_report(text: &str, attachments: &[Attachment], root: &Path) -> Vec<SentFile> {
+pub(crate) fn read_report(text: &str, attachments: &[Attachment], root: &Path) -> Vec<ShownFile> {
     let Some(rest) = text.strip_prefix(SHOWN) else {
         return Vec::new();
     };
     let mut pictures = attachments.iter().peekable();
     rest.lines()
-        .filter_map(|line| SentFile::read(line, root))
+        .filter_map(|line| ShownFile::read(line, root))
         .map(|mut file| {
             // By name as well as by order: a picture lost from the bundle must not shift the others.
             if file.drawn() {
@@ -129,12 +129,12 @@ pub(crate) fn refusals(text: &str) -> impl Iterator<Item = &str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SentFile, read_report, refusals, report};
+    use super::{ShownFile, read_report, refusals, report};
     use crate::provider::model::Attachment;
     use std::path::Path;
 
-    fn file(name: &str, facts: &[&str], image: Option<&str>) -> SentFile {
-        SentFile {
+    fn file(name: &str, facts: &[&str], image: Option<&str>) -> ShownFile {
+        ShownFile {
             path: Path::new("/p").join(name),
             name: name.to_owned(),
             facts: facts.iter().map(|f| (*f).to_owned()).collect(),

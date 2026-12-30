@@ -1,6 +1,6 @@
 //! The `ask` toolset: model-initiated user interaction — `choose` (1–4
 //! single/multi select questions with an optional free-text answer) and `confirm` (one
-//! yes/no) — and `send_user_file`, which shows the user files (`send_file`). Pure UX, no side
+//! yes/no) — and `show_file`, which shows the user files (`show_file`). Pure UX, no side
 //! effects, no approval gate.
 //!
 //! The set is bound to the host's [`Interactor`]: with one (an interactive session) it
@@ -23,7 +23,7 @@ use crate::tool::{
 };
 use serde_json::{Value, json};
 
-use super::send_file::SendFileTool;
+use super::show_file::ShowFileTool;
 use crate::tool::args::{bool_arg, str_arg};
 use crate::tool::sets::{RawNode, SetError};
 
@@ -33,7 +33,7 @@ const ASK_MAX_QUESTIONS: usize = 4;
 /// Max runes of a question header — headers are tab chips, not sentences.
 const ASK_HEADER_MAX: usize = 16;
 
-/// `env.interactor` None → no tools; Some → `choose` + `confirm` + `send_user_file`, in
+/// `env.interactor` None → no tools; Some → `choose` + `confirm` + `show_file`, in
 /// that order. Never errors: an unreadable working directory leaves the root at `.`, as for `code`.
 pub fn new_ask_set(env: &ToolEnv, _node: Option<&RawNode>) -> Result<Vec<Arc<dyn Tool>>, SetError> {
     let Some(it) = env.interactor.clone() else {
@@ -44,7 +44,7 @@ pub fn new_ask_set(env: &ToolEnv, _node: Option<&RawNode>) -> Result<Vec<Arc<dyn
             it: Arc::clone(&it),
         }),
         Arc::new(ConfirmTool { it }),
-        Arc::new(SendFileTool {
+        Arc::new(ShowFileTool {
             root: env.root().unwrap_or_else(|_| PathBuf::from(".")),
         }),
     ])
@@ -375,7 +375,7 @@ mod tests {
         )
         .expect("ask set");
         let names: Vec<String> = tools.iter().map(|t| t.def().name).collect();
-        assert_eq!(names, ["choose", "confirm", "send_user_file"]);
+        assert_eq!(names, ["choose", "confirm", "show_file"]);
         let mut it = tools.into_iter();
         let choose = it.next().expect("choose");
         let confirm = it.next().expect("confirm");

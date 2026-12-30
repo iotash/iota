@@ -117,7 +117,7 @@ not.
 ### Pictures (`IOTA_IMAGES`)
 
 In Ghostty and kitty the terminal draws an image — a generated one, or a file the
-model shows you with `send_user_file` — in its own pixels.
+model shows you with `show_file` — in its own pixels.
 Elsewhere, in tmux and screen, and with `NO_COLOR`, it is drawn with colored
 block characters. `IOTA_IMAGES=off` uses the blocks everywhere;
 `IOTA_IMAGES=kitty` says that the terminal supports the Kitty graphics protocol

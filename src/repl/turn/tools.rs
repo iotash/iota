@@ -23,11 +23,11 @@ use crate::host::{Event, Kind, State};
 use crate::provider::ToolProvider;
 use crate::provider::model::{AssistantBody, Message, ToolCall, ToolDef};
 use crate::repl::grants::{Unsaved, unsaved_session};
-use crate::repl::render::sent::sent_blocks;
+use crate::repl::render::shown::shown_blocks;
 use crate::repl::turn::approval::{Answer, Offer};
 use crate::tool::approval::{Gate, gate};
 use crate::tool::context::RunCtx;
-use crate::tool::context::{Approved, ArtifactSlot, SentSlot};
+use crate::tool::context::{Approved, ArtifactSlot, ShownSlot};
 use crate::tool::fmt::{display_tool_name, tool_call_detail, tool_label};
 use crate::tool::grants::{GrantSet, Level, ToolKey};
 use crate::tool::{ApprovalSubject, Presentation};
@@ -317,12 +317,12 @@ async fn walk(
         // call's diff) kept out of the result text so it is never billed to the model.
         // Only some calls post to one (T-35).
         let slot = ArtifactSlot::default();
-        let sent = SentSlot::default();
+        let shown = ShownSlot::default();
         let call_cancel = t.cancel.child_token();
         let cx = RunCtx {
             cancel: call_cancel.clone(),
             artifact: Some(slot.clone()),
-            sent: Some(sent.clone()),
+            shown: Some(shown.clone()),
             approved,
             ..RunCtx::default()
         };
@@ -337,11 +337,11 @@ async fn walk(
         call_cancel.cancel();
         let (text, is_error) = crate::tool::model_text(out);
         let art = slot.take();
-        let sent = sent.take();
-        if !sent.is_empty() {
+        let shown = shown.take();
+        if !shown.is_empty() {
             let width = usize::from(t.cx.ui.width());
-            let (blocks, pictures) = sent_blocks(&tc.arguments, &sent, &text, width);
-            t.cx.tr.settle_sent(blocks, pictures);
+            let (blocks, pictures) = shown_blocks(&tc.arguments, &shown, &text, width);
+            t.cx.tr.settle_shown(blocks, pictures);
         } else if expanded {
             t.cx.tr
                 .settle_showcase(&header, art.as_ref(), &text, is_error);
@@ -351,7 +351,7 @@ async fn walk(
         }
         let mut result = Message::tool_result(tc, text, is_error);
         // The pictures shown are the session's to keep and the user's to see: no provider is sent them.
-        result.attachments = sent.into_iter().filter_map(|f| f.image).collect();
+        result.attachments = shown.into_iter().filter_map(|f| f.image).collect();
         // A tool result consumes context the moment it lands — a big file read should move
         // the meter now, not a round later.
         ctxm.note(&result);

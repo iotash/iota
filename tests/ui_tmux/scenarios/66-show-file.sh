@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# L4 scenario 66 — the files a model hands over (`send_user_file`, X-127).
+# L4 scenario 66 — the files a model shows (`show_file`, X-127).
 #
 #   A. one call with an HTML file, a picture and a path that is not there: one block — the header, the
 #      caption, the card (a `file://` hyperlink), the picture in half blocks over its caption, the refusal;
@@ -12,13 +12,13 @@ cp "$(dirname "$TMUX_LIB")/../fixtures/images/noise-144x36.png" "$SCEN_TMP/chart
 printf '<p>hi</p>' >"$SCEN_TMP/report.html"
 
 # block — the block's rows on screen, from the header to the refusal.
-block() { cap | sed -n '/^\[send_user_file\]/,/Not shown/p'; }
+block() { cap | sed -n '/^\[show_file\]/,/Not shown/p'; }
 # link_to <file> — how many rows on screen carry a hyperlink to <file>.
 link_to() { tm capture-pane -pe -t s | grep -c "]8;[^;]*;file://[^ ]*/$1" | tr -d ' '; }
 
 # check_block <what> — the rows of the block, whichever run drew them.
 check_block() {
-    check "$1: the header counts the files shown" "$(block | sed -n 1p)" "[send_user_file] 2 files"
+    check "$1: the header counts the files shown" "$(block | sed -n 1p)" "[show_file] 2 files"
     check "$1: the caption" "$(block | sed -n 2p)" "  Q3 so far"
     check "$1: the card" "$(block | sed -n 3p)" "  📎 report.html · text/html · 9 B"
     check "$1: the picture's nine rows" "$(block | sed -n 4,12p | grep -c '^  ▀' | tr -d ' ')" 9
@@ -30,7 +30,7 @@ check_block() {
 # --- A. live ---------------------------------------------------------------------------------------
 start_provider openai 160 40 || finish
 settle || miss "startup never settled"
-type_ 'call:send_user_file {"files":["report.html","chart.png","nope.txt"],"caption":"Q3 so far"}'
+type_ 'call:show_file {"files":["report.html","chart.png","nope.txt"],"caption":"Q3 so far"}'
 key Enter
 wait_vis 'ran: ' || miss "the turn never went on after the call"
 settle || miss "the frame never settled after the reply"

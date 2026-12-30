@@ -573,9 +573,9 @@ impl Transcript {
         settle_expanded(&mut inner, blocks);
     }
 
-    /// Morphs the showcase widget into the block of the files a `send_user_file` call showed
-    /// ([`sent_blocks`](crate::repl::render::sent::sent_blocks)), its pictures registered first.
-    pub(crate) fn settle_sent(&self, blocks: Vec<Block>, pictures: Vec<Picture>) {
+    /// Morphs the showcase widget into the block of the files a `show_file` call showed
+    /// ([`shown_blocks`](crate::repl::render::shown::shown_blocks)), its pictures registered first.
+    pub(crate) fn settle_shown(&self, blocks: Vec<Block>, pictures: Vec<Picture>) {
         let mut inner = self.lock();
         for picture in pictures {
             inner.u.image(picture);

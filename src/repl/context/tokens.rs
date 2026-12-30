@@ -277,8 +277,7 @@ mod tests {
             + super::ATTACHMENT_TOKENS;
         assert_eq!(c.count_messages(&msgs), want);
         // A tool result's pictures are the user's: no provider is sent them.
-        let mut shown =
-            crate::provider::model::Message::tool_reply("1", "send_user_file", "ok", false);
+        let mut shown = crate::provider::model::Message::tool_reply("1", "show_file", "ok", false);
         let bare = c.count_messages(std::slice::from_ref(&shown));
         shown.attachments = vec![crate::provider::model::Attachment::default()];
         assert_eq!(c.count_messages(&[shown]), bare);
